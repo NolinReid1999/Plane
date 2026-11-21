@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleExecutable</key>
+    <string>LiteView</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.nolin.LiteView</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>LiteView</string>
+    <key>CFBundleDisplayName</key>
+    <string>LiteView</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.photography</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>26.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>LiteView 需要访问您的系统「照片」图库，以便在侧边栏中浏览和预览照片。</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>LiteView 需要「录屏与系统音频录制」权限，以便进行高清晰度区域、窗口、全屏截图与屏幕录制。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>LiteView 需要访问麦克风，以便在录屏时同时收录您的人声讲解。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>LiteView 需要访问摄像头，以便在录屏时显示画中画人像浮窗。</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>图像文件</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.image</string>
+                <string>public.jpeg</string>
+                <string>public.png</string>
+                <string>public.heic</string>
+                <string>public.heif</string>
+                <string>org.webmproject.webp</string>
+                <string>com.compuserve.gif</string>
+                <string>public.tiff</string>
+                <string>com.microsoft.bmp</string>
+                <string>public.avif</string>
+                <string>public.camera-raw-image</string>
+                <string>com.adobe.raw-image</string>
+                <string>com.microsoft.ico</string>
+                <string>com.apple.icns</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>视频文件</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.movie</string>
+                <string>public.mpeg-4</string>
+                <string>com.apple.quicktime-movie</string>
+                <string>com.apple.m4v-video</string>
+                <string>org.webmproject.webm</string>
+                <string>org.matroska.mkv</string>
+                <string>public.avi</string>
+                <string>public.mpeg</string>
+                <string>public.mpeg-2-transport-stream</string>
+            </array>
+        </dict>
+    </array>
+    <key>UIDesignRequiresCompatibility</key>
+    <false/>
+</dict>
+</plist>

@@ -1,0 +1,12 @@
+# SwiftPM / Xcode build outputs
+.build/
+build/
+dist/
+.swiftpm/
+*.xcuserstate
+xcuserdata/
+
+# macOS metadata & release artifacts
+.DS_Store
+*.dmg
+/tmp/

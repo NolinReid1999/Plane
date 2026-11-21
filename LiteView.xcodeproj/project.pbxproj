@@ -1,0 +1,379 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* LiteViewApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000010000000000000001 /* LiteViewApp.swift */; };
+		A10000020000000000000001 /* EditModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000001 /* EditModels.swift */; };
+		A10000030000000000000001 /* ImagePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000001 /* ImagePipeline.swift */; };
+		A10000040000000000000001 /* AppViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000040000000000000001 /* AppViewModel.swift */; };
+		A10000050000000000000001 /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000050000000000000001 /* MainView.swift */; };
+		A10000060000000000000001 /* InteractiveCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000060000000000000001 /* InteractiveCanvasView.swift */; };
+		A10000070000000000000001 /* SidebarAndGridViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000001 /* SidebarAndGridViews.swift */; };
+		A10000080000000000000001 /* AnnotationToolsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000090000000000000001 /* AnnotationToolsView.swift */; };
+		A10000090000000000000001 /* AdvancedEditPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000A0000000000000001 /* AdvancedEditPanelView.swift */; };
+		A100000A0000000000000001 /* CaptureModelsAndSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* CaptureModelsAndSettings.swift */; };
+		A10000180000000000000001 /* SettingsWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* SettingsWindowView.swift */; };
+		A10000110000000000000001 /* NativeCaptureEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* NativeCaptureEngine.swift */; };
+		A10000120000000000000001 /* CaptureSelectionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* CaptureSelectionOverlay.swift */; };
+		A10000130000000000000001 /* ScrollingCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* ScrollingCaptureService.swift */; };
+		A10000140000000000000001 /* ScreenToolsOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000140000000000000001 /* ScreenToolsOverlay.swift */; };
+		A10000150000000000000001 /* NativeRecordingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000150000000000000001 /* NativeRecordingEngine.swift */; };
+		A10000160000000000000001 /* QuickAccessManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000160000000000000001 /* QuickAccessManager.swift */; };
+		A10000170000000000000001 /* LiteViewMenuBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000170000000000000001 /* LiteViewMenuBarController.swift */; };
+		A100000B0000000000000001 /* VideoPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000C0000000000000001 /* VideoPlayerView.swift */; };
+		A10000210000000000000001 /* VideoEditorModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000210000000000000001 /* VideoEditorModels.swift */; };
+		A10000220000000000000001 /* VideoEditorServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000220000000000000001 /* VideoEditorServices.swift */; };
+		A10000230000000000000001 /* VideoEditorState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000230000000000000001 /* VideoEditorState.swift */; };
+		A10000240000000000000001 /* LiteVideoEditorTimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000240000000000000001 /* LiteVideoEditorTimelineView.swift */; };
+		A10000250000000000000001 /* LiteVideoEditorSidebarPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000250000000000000001 /* LiteVideoEditorSidebarPanel.swift */; };
+		A10000260000000000000001 /* LiteVideoEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000260000000000000001 /* LiteVideoEditorView.swift */; };
+		A10000310000000000000001 /* RecordingCorePipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000310000000000000001 /* RecordingCorePipeline.swift */; };
+		A10000320000000000000001 /* RecordingOverlaysAndCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000320000000000000001 /* RecordingOverlaysAndCamera.swift */; };
+		A10000330000000000000001 /* RecordingLiveAnnotationOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000330000000000000001 /* RecordingLiveAnnotationOverlay.swift */; };
+		A10000340000000000000001 /* CollageEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000340000000000000001 /* CollageEngine.swift */; };
+		A100000C0000000000000001 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = A200000D0000000000000001 /* AppIcon.icns */; };
+		A100000D0000000000000001 /* MenuBarIconTemplate.png in Resources */ = {isa = PBXBuildFile; fileRef = A200000E0000000000000001 /* MenuBarIconTemplate.png */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A20000010000000000000001 /* LiteViewApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteViewApp.swift; sourceTree = "<group>"; };
+		A20000020000000000000001 /* EditModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditModels.swift; sourceTree = "<group>"; };
+		A20000030000000000000001 /* ImagePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImagePipeline.swift; sourceTree = "<group>"; };
+		A20000040000000000000001 /* AppViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppViewModel.swift; sourceTree = "<group>"; };
+		A20000050000000000000001 /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
+		A20000060000000000000001 /* InteractiveCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveCanvasView.swift; sourceTree = "<group>"; };
+		A20000080000000000000001 /* SidebarAndGridViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarAndGridViews.swift; sourceTree = "<group>"; };
+		A20000090000000000000001 /* AnnotationToolsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationToolsView.swift; sourceTree = "<group>"; };
+		A200000A0000000000000001 /* AdvancedEditPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedEditPanelView.swift; sourceTree = "<group>"; };
+		A20000100000000000000001 /* CaptureModelsAndSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureModelsAndSettings.swift; sourceTree = "<group>"; };
+		A20000110000000000000001 /* NativeCaptureEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCaptureEngine.swift; sourceTree = "<group>"; };
+		A20000120000000000000001 /* CaptureSelectionOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureSelectionOverlay.swift; sourceTree = "<group>"; };
+		A20000130000000000000001 /* ScrollingCaptureService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollingCaptureService.swift; sourceTree = "<group>"; };
+		A20000140000000000000001 /* ScreenToolsOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenToolsOverlay.swift; sourceTree = "<group>"; };
+		A20000150000000000000001 /* NativeRecordingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeRecordingEngine.swift; sourceTree = "<group>"; };
+		A20000160000000000000001 /* QuickAccessManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickAccessManager.swift; sourceTree = "<group>"; };
+		A20000170000000000000001 /* LiteViewMenuBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteViewMenuBarController.swift; sourceTree = "<group>"; };
+		A200000C0000000000000001 /* VideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerView.swift; sourceTree = "<group>"; };
+		A20000180000000000000001 /* SettingsWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowView.swift; sourceTree = "<group>"; };
+		A20000210000000000000001 /* VideoEditorModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorModels.swift; sourceTree = "<group>"; };
+		A20000220000000000000001 /* VideoEditorServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorServices.swift; sourceTree = "<group>"; };
+		A20000230000000000000001 /* VideoEditorState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorState.swift; sourceTree = "<group>"; };
+		A20000240000000000000001 /* LiteVideoEditorTimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteVideoEditorTimelineView.swift; sourceTree = "<group>"; };
+		A20000250000000000000001 /* LiteVideoEditorSidebarPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteVideoEditorSidebarPanel.swift; sourceTree = "<group>"; };
+		A20000260000000000000001 /* LiteVideoEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteVideoEditorView.swift; sourceTree = "<group>"; };
+		A20000310000000000000001 /* RecordingCorePipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingCorePipeline.swift; sourceTree = "<group>"; };
+		A20000320000000000000001 /* RecordingOverlaysAndCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingOverlaysAndCamera.swift; sourceTree = "<group>"; };
+		A20000330000000000000001 /* RecordingLiveAnnotationOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingLiveAnnotationOverlay.swift; sourceTree = "<group>"; };
+		A20000340000000000000001 /* CollageEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollageEngine.swift; sourceTree = "<group>"; };
+		A200000D0000000000000001 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Resources/AppIcon.icns; sourceTree = "<group>"; };
+		A200000E0000000000000001 /* MenuBarIconTemplate.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Resources/MenuBarIconTemplate.png; sourceTree = "<group>"; };
+		A20000070000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Resources/Info.plist; sourceTree = "<group>"; };
+		A30000010000000000000001 /* LiteView.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LiteView.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A40000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A50000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				A50000020000000000000001 /* Sources */,
+				A20000070000000000000001 /* Info.plist */,
+				A200000D0000000000000001 /* AppIcon.icns */,
+				A200000E0000000000000001 /* MenuBarIconTemplate.png */,
+				A50000070000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A50000020000000000000001 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A20000010000000000000001 /* LiteViewApp.swift */,
+				A50000080000000000000001 /* Capture */,
+				A50000030000000000000001 /* Models */,
+				A50000040000000000000001 /* Services */,
+				A50000090000000000000001 /* VideoEditor */,
+				A50000050000000000000001 /* ViewModels */,
+				A50000060000000000000001 /* Views */,
+			);
+			path = Sources/LiteView;
+			sourceTree = "<group>";
+		};
+		A50000030000000000000001 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				A20000020000000000000001 /* EditModels.swift */,
+				A20000340000000000000001 /* CollageEngine.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		A50000040000000000000001 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				A20000030000000000000001 /* ImagePipeline.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		A50000080000000000000001 /* Capture */ = {
+			isa = PBXGroup;
+			children = (
+				A20000100000000000000001 /* CaptureModelsAndSettings.swift */,
+				A20000110000000000000001 /* NativeCaptureEngine.swift */,
+				A20000120000000000000001 /* CaptureSelectionOverlay.swift */,
+				A20000130000000000000001 /* ScrollingCaptureService.swift */,
+				A20000140000000000000001 /* ScreenToolsOverlay.swift */,
+				A20000150000000000000001 /* NativeRecordingEngine.swift */,
+				A20000310000000000000001 /* RecordingCorePipeline.swift */,
+				A20000320000000000000001 /* RecordingOverlaysAndCamera.swift */,
+				A20000330000000000000001 /* RecordingLiveAnnotationOverlay.swift */,
+				A20000160000000000000001 /* QuickAccessManager.swift */,
+				A20000170000000000000001 /* LiteViewMenuBarController.swift */,
+			);
+			path = Capture;
+			sourceTree = "<group>";
+		};
+		A50000090000000000000001 /* VideoEditor */ = {
+			isa = PBXGroup;
+			children = (
+				A20000210000000000000001 /* VideoEditorModels.swift */,
+				A20000220000000000000001 /* VideoEditorServices.swift */,
+				A20000230000000000000001 /* VideoEditorState.swift */,
+				A20000240000000000000001 /* LiteVideoEditorTimelineView.swift */,
+				A20000250000000000000001 /* LiteVideoEditorSidebarPanel.swift */,
+				A20000260000000000000001 /* LiteVideoEditorView.swift */,
+			);
+			path = VideoEditor;
+			sourceTree = "<group>";
+		};
+		A50000050000000000000001 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				A20000040000000000000001 /* AppViewModel.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		A50000060000000000000001 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				A20000050000000000000001 /* MainView.swift */,
+				A20000060000000000000001 /* InteractiveCanvasView.swift */,
+				A20000080000000000000001 /* SidebarAndGridViews.swift */,
+				A20000090000000000000001 /* AnnotationToolsView.swift */,
+				A200000A0000000000000001 /* AdvancedEditPanelView.swift */,
+				A200000C0000000000000001 /* VideoPlayerView.swift */,
+				A20000180000000000000001 /* SettingsWindowView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		A50000070000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A30000010000000000000001 /* LiteView.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A60000010000000000000001 /* LiteView */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A80000020000000000000001 /* Build configuration list for PBXNativeTarget "LiteView" */;
+			buildPhases = (
+				A70000010000000000000001 /* Sources */,
+				A40000010000000000000001 /* Frameworks */,
+				A70000020000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LiteView;
+			productName = LiteView;
+			productReference = A30000010000000000000001 /* LiteView.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A90000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A80000010000000000000001 /* Build configuration list for PBXProject "LiteView" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				zh_CN,
+				Base,
+			);
+			mainGroup = A50000010000000000000001;
+			productRefGroup = A50000070000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A60000010000000000000001 /* LiteView */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A70000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* LiteViewApp.swift in Sources */,
+				A10000020000000000000001 /* EditModels.swift in Sources */,
+				A10000030000000000000001 /* ImagePipeline.swift in Sources */,
+				A10000040000000000000001 /* AppViewModel.swift in Sources */,
+				A10000050000000000000001 /* MainView.swift in Sources */,
+				A10000060000000000000001 /* InteractiveCanvasView.swift in Sources */,
+				A10000070000000000000001 /* SidebarAndGridViews.swift in Sources */,
+				A10000080000000000000001 /* AnnotationToolsView.swift in Sources */,
+				A10000090000000000000001 /* AdvancedEditPanelView.swift in Sources */,
+				A100000A0000000000000001 /* CaptureModelsAndSettings.swift in Sources */,
+				A10000110000000000000001 /* NativeCaptureEngine.swift in Sources */,
+				A10000120000000000000001 /* CaptureSelectionOverlay.swift in Sources */,
+				A10000130000000000000001 /* ScrollingCaptureService.swift in Sources */,
+				A10000140000000000000001 /* ScreenToolsOverlay.swift in Sources */,
+				A10000150000000000000001 /* NativeRecordingEngine.swift in Sources */,
+				A10000160000000000000001 /* QuickAccessManager.swift in Sources */,
+				A10000170000000000000001 /* LiteViewMenuBarController.swift in Sources */,
+				A100000B0000000000000001 /* VideoPlayerView.swift in Sources */,
+				A10000180000000000000001 /* SettingsWindowView.swift in Sources */,
+				A10000210000000000000001 /* VideoEditorModels.swift in Sources */,
+				A10000220000000000000001 /* VideoEditorServices.swift in Sources */,
+				A10000230000000000000001 /* VideoEditorState.swift in Sources */,
+				A10000240000000000000001 /* LiteVideoEditorTimelineView.swift in Sources */,
+				A10000250000000000000001 /* LiteVideoEditorSidebarPanel.swift in Sources */,
+				A10000260000000000000001 /* LiteVideoEditorView.swift in Sources */,
+				A10000310000000000000001 /* RecordingCorePipeline.swift in Sources */,
+				A10000320000000000000001 /* RecordingOverlaysAndCamera.swift in Sources */,
+				A10000330000000000000001 /* RecordingLiveAnnotationOverlay.swift in Sources */,
+				A10000340000000000000001 /* CollageEngine.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A70000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A100000C0000000000000001 /* AppIcon.icns in Resources */,
+				A100000D0000000000000001 /* MenuBarIconTemplate.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AA0000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.nolin.LiteView;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AA0000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = com.nolin.LiteView;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A80000010000000000000001 /* Build configuration list for PBXProject "LiteView" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000010000000000000001 /* Debug */,
+				AA0000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A80000020000000000000001 /* Build configuration list for PBXNativeTarget "LiteView" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000010000000000000001 /* Debug */,
+				AA0000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A90000010000000000000001 /* Project object */;
+}
