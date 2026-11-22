@@ -2369,7 +2369,116 @@ private struct MenuBarSettingsPage: View {
                 )
             }
 
-            // 2. 状态栏图标与设置
+            // 2. 独立功能按钮（与快速预览浮窗「快捷操作按钮」完全一致的紧凑胶囊网格风格，紧跟预览图顶部展示）
+            SettingsCardSection(title: "独立功能按钮") {
+                VStack(alignment: .leading, spacing: 12) {
+                    let bottomOrder = prefs.activeMenuBarBottomActionOrder
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 158), spacing: 8)],
+                        alignment: .leading,
+                        spacing: 8
+                    ) {
+                        ForEach(Array(bottomOrder.enumerated()), id: \.element) { idx, id in
+                            if let action = MenuBarIndependentActionKind(rawValue: id) {
+                                let isOn = prefs.menuBarIndependentEnabledActions.contains(id)
+                                let isFirst = idx == 0
+                                let isLast = idx == bottomOrder.count - 1
+
+                                HStack(spacing: 4) {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            if isOn {
+                                                prefs.menuBarIndependentEnabledActions.remove(id)
+                                            } else {
+                                                prefs.menuBarIndependentEnabledActions.insert(id)
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: action.iconName)
+                                                .font(.system(size: 11, weight: .semibold))
+                                            Text(action.title)
+                                                .font(.system(size: 12, weight: isOn ? .semibold : .regular))
+                                                .lineLimit(1)
+                                        }
+                                        .foregroundStyle(isOn ? Color.white : Color.primary.opacity(0.75))
+                                        .padding(.leading, 8)
+                                        .padding(.trailing, 4)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: 28)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    HStack(spacing: 2) {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                prefs.moveMenuBarIndependentAction(id, offset: -1)
+                                            }
+                                        } label: {
+                                            Image(systemName: "chevron.left")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundStyle(isOn ? Color.white.opacity(isFirst ? 0.3 : 0.9) : Color.secondary.opacity(isFirst ? 0.25 : 0.8))
+                                                .frame(width: 18, height: 24)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(isFirst)
+                                        .help("前移")
+
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                prefs.moveMenuBarIndependentAction(id, offset: 1)
+                                            }
+                                        } label: {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                                .foregroundStyle(isOn ? Color.white.opacity(isLast ? 0.3 : 0.9) : Color.secondary.opacity(isLast ? 0.25 : 0.8))
+                                                .frame(width: 18, height: 24)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(isLast)
+                                        .help("后移")
+                                    }
+                                    .padding(.trailing, 4)
+                                }
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(isOn ? Color.accentColor : Color.primary.opacity(0.06))
+                                )
+                            }
+                        }
+                    }
+
+                    settingsDivider()
+
+                    HStack(spacing: 12) {
+                        if prefs.menuBarShowRecentHistory && !prefs.menuBarCompactHistoryInBottomBar {
+                            Toggle(isOn: $prefs.menuBarShowHistoryEntryButton) {
+                                HStack(spacing: 5) {
+                                    Text("显示历史按钮")
+                                        .font(.system(size: 13.5, weight: .medium))
+                                    InfoHint(text: "展开横向缩略图时固定位于最近捕获历史区域最左侧（不可排序），点击打开捕获历史记录全部预览")
+                                }
+                            }
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        }
+
+                        Spacer()
+
+                        Button("恢复菜单栏默认") {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                prefs.resetMenuBarDefaults()
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            // 3. 状态栏图标与设置
             SettingsCardSection(title: "状态栏图标") {
                 ToggleCell(title: "显示菜单栏图标", hint: "在 macOS 顶部菜单栏显示 Plane 快捷图标", isOn: $prefs.showMenuBarIcon)
                 ToggleCell(title: "录制时显示计时", hint: "录制期间在图标旁显示 00:00 录屏时长", isOn: $prefs.recordingShowTimeOnMenuBar)
@@ -2450,144 +2559,9 @@ private struct MenuBarSettingsPage: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ToggleCell(
                         title: "收起横向缩略图，将历史按钮放入下方按钮栏",
-                        hint: "开启后隐藏横向缩略图流，将「历史记录」图标移至底部独立按钮栏并支持排序",
+                        info: "开启后隐藏横向缩略图流，将「历史记录」图标移至底部独立按钮栏并支持排序",
                         isOn: $prefs.menuBarCompactHistoryInBottomBar
                     )
-                }
-            }
-
-            // 7. 独立按钮设置区（支持开关与排序；展开横向缩略图时历史按钮固定在缩略图左侧，收起后归入底部栏参与排序）
-            SettingsCardSection(title: "独立功能按钮（支持开关与排序）") {
-                VStack(alignment: .leading, spacing: 10) {
-                    if prefs.menuBarShowRecentHistory && !prefs.menuBarCompactHistoryInBottomBar {
-                        // 7.1 历史按钮（展开横向缩略图时固定在最左侧原位置，不可排序）
-                        HStack(spacing: 10) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 22)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text("历史按钮")
-                                        .font(.system(size: 13.5, weight: .medium))
-                                        .foregroundStyle(Color.primary)
-                                    Text("固定在缩略图左侧 · 不可排序")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(
-                                            Capsule().fill(Color.primary.opacity(0.06))
-                                        )
-                                }
-                                Text("位于最近捕获历史区域最左侧，点击打开捕获历史记录全部预览")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer()
-
-                            Toggle("", isOn: $prefs.menuBarShowHistoryEntryButton)
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                        }
-                        .padding(.vertical, 2)
-
-                        settingsDivider()
-                    }
-
-                    // 7.2 底部栏可排序独立按钮（收起横向缩略图时包含「历史记录」一起排序）
-                    let bottomOrder = prefs.activeMenuBarBottomActionOrder
-                    ForEach(Array(bottomOrder.enumerated()), id: \.element) { idx, id in
-                        if let action = MenuBarIndependentActionKind(rawValue: id) {
-                            let isOn = prefs.menuBarIndependentEnabledActions.contains(id)
-                            let isFirst = idx == 0
-                            let isLast = idx == bottomOrder.count - 1
-
-                            HStack(spacing: 10) {
-                                Image(systemName: action.iconName)
-                                    .font(.system(size: 13.5, weight: .semibold))
-                                    .foregroundStyle(action.isDestructive ? Color.red : Color.accentColor)
-                                    .frame(width: 22)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(action.title)
-                                        .font(.system(size: 13.5, weight: .medium))
-                                        .foregroundStyle(Color.primary)
-                                    Text(action.hint)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                Spacer()
-
-                                HStack(spacing: 4) {
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            prefs.moveMenuBarIndependentAction(id, offset: -1)
-                                        }
-                                    } label: {
-                                        Image(systemName: "arrow.up")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(isFirst ? Color.secondary.opacity(0.3) : Color.primary)
-                                            .frame(width: 24, height: 24)
-                                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.05)))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(isFirst)
-                                    .help("上移（在菜单栏底部向左移）")
-
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            prefs.moveMenuBarIndependentAction(id, offset: 1)
-                                        }
-                                    } label: {
-                                        Image(systemName: "arrow.down")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(isLast ? Color.secondary.opacity(0.3) : Color.primary)
-                                            .frame(width: 24, height: 24)
-                                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.05)))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(isLast)
-                                    .help("下移（在菜单栏底部向右移）")
-                                }
-
-                                Toggle(
-                                    "",
-                                    isOn: Binding(
-                                        get: { isOn },
-                                        set: { newVal in
-                                            withAnimation(.easeInOut(duration: 0.16)) {
-                                                if newVal {
-                                                    prefs.menuBarIndependentEnabledActions.insert(id)
-                                                } else {
-                                                    prefs.menuBarIndependentEnabledActions.remove(id)
-                                                }
-                                            }
-                                        }
-                                    )
-                                )
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                            }
-                            .padding(.vertical, 2)
-
-                            if !isLast {
-                                settingsDivider()
-                            }
-                        }
-                    }
-
-                    settingsDivider()
-                    HStack {
-                        Spacer()
-                        Button("恢复菜单栏默认") { prefs.resetMenuBarDefaults() }
-                            .controlSize(.small)
-                    }
                 }
             }
         }
