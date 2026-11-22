@@ -305,6 +305,7 @@ struct SettingsWindowView: View {
                     searchList
                 }
             }
+            .defaultScrollAnchor(.top)
             .padding(.horizontal, 12)
             .padding(.bottom, 16)
         }
@@ -467,6 +468,17 @@ struct SettingsWindowView: View {
 
     // MARK: Detail
 
+    private var activeDetailPageID: String {
+        switch nav.selectedTab {
+        case .capture:
+            return "\(nav.selectedTab.rawValue)|\(nav.capturePane.rawValue)"
+        case .media:
+            return "\(nav.selectedTab.rawValue)|\(nav.mediaPane.rawValue)"
+        default:
+            return nav.selectedTab.rawValue
+        }
+    }
+
     private var detailArea: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
@@ -495,25 +507,91 @@ struct SettingsWindowView: View {
 
             Divider().opacity(0.24)
 
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 20) {
-                    switch nav.selectedTab {
-                    case .general: GeneralSettingsPage(prefs: prefs, vm: vm)
-                    case .capture: CaptureSettingsPage(prefs: prefs, pane: nav.capturePane)
-                    case .shortcuts: ShortcutsSettingsPage(prefs: prefs)
-                    case .menuBar: MenuBarSettingsPage(prefs: prefs)
-                    case .media:
-                        if nav.mediaPane == .image { ImageSettingsPage(vm: vm) } else { VideoSettingsPage(vm: vm) }
-                    case .permissions: PermissionsSettingsPage()
-                    case .advanced: AdvancedSettingsPage(prefs: prefs)
-                    case .about: AboutSettingsPage(vm: vm, prefs: prefs, version: appVersionText)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("settingsPageTopAnchor")
+                        VStack(alignment: .leading, spacing: 20) {
+                            switch nav.selectedTab {
+                            case .general: GeneralSettingsPage(prefs: prefs, vm: vm)
+                            case .capture: CaptureSettingsPage(prefs: prefs, pane: nav.capturePane)
+                            case .shortcuts: ShortcutsSettingsPage(prefs: prefs)
+                            case .menuBar: MenuBarSettingsPage(prefs: prefs)
+                            case .media:
+                                if nav.mediaPane == .image { ImageSettingsPage(vm: vm) } else { VideoSettingsPage(vm: vm) }
+                            case .permissions: PermissionsSettingsPage()
+                            case .advanced: AdvancedSettingsPage(prefs: prefs)
+                            case .about: AboutSettingsPage(vm: vm, prefs: prefs, version: appVersionText)
+                            }
+                        }
+                        .padding(.horizontal, 26)
+                        .padding(.vertical, 22)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .background(SettingsScrollTopResetter(pageID: activeDetailPageID))
                 }
-                .padding(.horizontal, 26)
-                .padding(.vertical, 22)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .defaultScrollAnchor(.top)
+                .id(activeDetailPageID)
+                .onAppear {
+                    if !isSearchFocused {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                    }
+                    proxy.scrollTo("settingsPageTopAnchor", anchor: .top)
+                }
+                .onChange(of: activeDetailPageID) { _, _ in
+                    if !isSearchFocused {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                    }
+                    proxy.scrollTo("settingsPageTopAnchor", anchor: .top)
+                }
             }
         }
+    }
+}
+
+// MARK: - Settings Scroll Top Resetter (AppKit NSScrollView exact top anchor)
+
+private struct SettingsScrollTopResetter: NSViewRepresentable {
+    let pageID: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async { Self.scrollToTop(from: view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if context.coordinator.lastPageID != pageID {
+            context.coordinator.lastPageID = pageID
+            DispatchQueue.main.async { Self.scrollToTop(from: nsView) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { Self.scrollToTop(from: nsView) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(lastPageID: pageID) }
+
+    final class Coordinator {
+        var lastPageID: String
+        init(lastPageID: String) { self.lastPageID = lastPageID }
+    }
+
+    @MainActor
+    private static func scrollToTop(from view: NSView) {
+        guard let scrollView = view.enclosingScrollView,
+              let docView = scrollView.documentView else { return }
+        if let win = scrollView.window,
+           let frView = win.firstResponder as? NSView,
+           frView.isDescendant(of: scrollView) {
+            win.makeFirstResponder(nil)
+        }
+        let clipBounds = scrollView.contentView.bounds
+        let topY: CGFloat = docView.isFlipped
+            ? -scrollView.contentInsets.top
+            : max(0, docView.bounds.height - clipBounds.height + scrollView.contentInsets.top)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: topY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 }
 

@@ -53,6 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        // 清理可能残留的旧版异常窗口 autosave 坐标，避免 AppKit 在首帧将窗口恢复到屏幕底部或屏外
+        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("NSWindow Frame main-AppWindow") {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         if let appIcon = LiteViewBrandIcon.appIconImage() {
             NSApp.applicationIconImage = appIcon
         }
@@ -467,24 +471,41 @@ enum NativeWindowTilingHelper {
     }
 }
 
+/// 同步感知 NSView 挂载到 NSWindow 的时机（早于窗口首次显示在屏幕上），避免出现“先闪在底部再跳到居中”
+final class WindowAttachCallbackView: NSView {
+    var onWillAttachToWindow: ((NSWindow) -> Void)?
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let newWindow {
+            onWillAttachToWindow?(newWindow)
+        }
+    }
+}
+
 /// 配置主窗口为全尺寸无边框窗口，并管理窗口关闭与 Dock 栏后台常驻切换
 struct LiquidGlassWindowConfigurator: NSViewRepresentable {
     @ObservedObject var vm: AppViewModel
-    @MainActor static var savedMainWindowFrame: NSRect?
+    @MainActor static var savedMainWindowSize: NSSize = NSSize(width: 1020, height: 652)
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            configureIfNeeded(window: window, context: context)
+    func makeNSView(context: Context) -> WindowAttachCallbackView {
+        let view = WindowAttachCallbackView(frame: .zero)
+        view.onWillAttachToWindow = { window in
+            MainActor.assumeIsolated {
+                configureIfNeeded(window: window, context: context)
+            }
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
+    func updateNSView(_ nsView: WindowAttachCallbackView, context: Context) {
         context.coordinator.vm = vm
-        DispatchQueue.main.async {
-            guard let window = nsView.window else { return }
+        nsView.onWillAttachToWindow = { window in
+            MainActor.assumeIsolated {
+                configureIfNeeded(window: window, context: context)
+            }
+        }
+        if let window = nsView.window {
             configureIfNeeded(window: window, context: context)
         }
     }
@@ -515,43 +536,41 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
     @MainActor
     static func centerWindowOnActiveScreen(_ window: NSWindow) {
         let screenFrame = activeScreenForMainWindow(window)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let preferredW: CGFloat
-        let preferredH: CGFloat
-        if let saved = savedMainWindowFrame, saved.width >= 200, saved.height >= 200 {
-            preferredW = saved.width
-            preferredH = saved.height
-        } else if window.frame.width >= 200 && window.frame.height >= 200 {
-            preferredW = window.frame.width
-            preferredH = window.frame.height
+        let baseSize: NSSize
+        if savedMainWindowSize.width >= 480 && savedMainWindowSize.height >= 360 {
+            baseSize = savedMainWindowSize
+        } else if window.frame.width >= 480 && window.frame.height >= 360 {
+            baseSize = window.frame.size
         } else {
-            preferredW = 1020
-            preferredH = 652
+            baseSize = NSSize(width: 1020, height: 652)
         }
-        let w = min(preferredW, max(480, screenFrame.width - 40))
-        let h = min(preferredH, max(360, screenFrame.height - 40))
+        let w = min(baseSize.width, max(480, screenFrame.width - 40))
+        let h = min(baseSize.height, max(360, screenFrame.height - 40))
         let target = NSRect(
             x: (screenFrame.midX - w * 0.5).rounded(),
             y: (screenFrame.midY - h * 0.5).rounded(),
             width: w,
             height: h
         )
-        window.setFrame(target, display: true)
-        savedMainWindowFrame = target
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        window.setFrame(target, display: window.isVisible, animate: false)
+        CATransaction.commit()
     }
 
     @MainActor
     static func restoreMainWindowFrameIfNeeded(_ window: NSWindow, forceCenter: Bool = false) {
-        if forceCenter || shouldCenterNextAppearance || window.frame.width < 200 || window.frame.height < 200 {
+        if forceCenter || shouldCenterNextAppearance || window.frame.width < 480 || window.frame.height < 360 {
             shouldCenterNextAppearance = false
             centerWindowOnActiveScreen(window)
         }
     }
 
     private func configureIfNeeded(window: NSWindow, context: Context) {
-        if vm.isMainWindowVisible {
-            Self.restoreMainWindowFrameIfNeeded(window)
-        }
         if context.coordinator.configuredWindow === window {
+            if vm.isMainWindowVisible && (Self.shouldCenterNextAppearance || window.frame.width < 480 || window.frame.height < 360) {
+                Self.restoreMainWindowFrameIfNeeded(window)
+            }
             if window.isMovableByWindowBackground {
                 window.isMovableByWindowBackground = false
             }
@@ -562,6 +581,7 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
         context.coordinator.configuredWindow = window
 
         window.identifier = NSUserInterfaceItemIdentifier("LiteViewMainWindow")
+        window.setFrameAutosaveName("")
         window.isRestorable = false
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -573,7 +593,8 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
         window.isMovableByWindowBackground = false
         window.isMovable = true
         window.acceptsMouseMovedEvents = true
-        // 首次创建主窗口默认居中放置于当前活动屏幕中央
+        window.minSize = NSSize(width: 680, height: 460)
+        // 在窗口首次上屏之前同步居中定位，绝不先出现在底部再跳动
         Self.centerWindowOnActiveScreen(window)
         Self.shouldCenterNextAppearance = false
 
@@ -641,8 +662,8 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                     guard let window else { return }
                     MainActor.assumeIsolated {
                         LiquidGlassWindowConfigurator.hideSystemStandardTrafficLights(in: window)
-                        if window.isVisible && window.frame.width >= 200 && window.frame.height >= 200 {
-                            LiquidGlassWindowConfigurator.savedMainWindowFrame = window.frame
+                        if window.isVisible && window.frame.width >= 480 && window.frame.height >= 360 {
+                            LiquidGlassWindowConfigurator.savedMainWindowSize = window.frame.size
                         }
                     }
                 }
@@ -653,7 +674,6 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                 Task { @MainActor [weak self, weak window] in
                     guard let self else { return }
                     if let window {
-                        LiquidGlassWindowConfigurator.restoreMainWindowFrameIfNeeded(window)
                         LiquidGlassWindowConfigurator.hideSystemStandardTrafficLights(in: window)
                         self.ensureInteractionGuardAttached(to: window)
                     }
@@ -667,10 +687,9 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
 
             let closeToken = nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self, weak window] _ in
                 MainActor.assumeIsolated {
-                    if let window, window.frame.width >= 200 && window.frame.height >= 200 {
-                        LiquidGlassWindowConfigurator.savedMainWindowFrame = window.frame
+                    if let window, window.frame.width >= 480 && window.frame.height >= 360 {
+                        LiquidGlassWindowConfigurator.savedMainWindowSize = window.frame.size
                     }
-                    window?.contentView?.layer?.contents = nil
                     self?.interactionGuard?.detach()
                     self?.interactionGuard = nil
                     // 1. 卸载主界面视图树并释放大图解码、渲染管道、网格缩略图与视频等全部重型内存
@@ -679,24 +698,7 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                     LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows(excluding: window)
                     CATransaction.flush()
                     LiteViewMemoryReclaimer.reclaimNow()
-
-                    // 3. 在窗口 orderOut 完成后将其 frame 收缩为 1x1，促使 WindowServer 立即释放 1020x652 Retina 窗口后备显存
-                    DispatchQueue.main.async { [weak window] in
-                        if let window, !window.isVisible {
-                            window.contentView?.layer?.contents = nil
-                            window.setFrame(
-                                NSRect(x: window.frame.origin.x, y: window.frame.origin.y, width: 1, height: 1),
-                                display: false
-                            )
-                        }
-                        CATransaction.flush()
-                        LiteViewMemoryReclaimer.reclaimNow()
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        CATransaction.flush()
-                        LiteViewMemoryReclaimer.reclaimNow()
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         CATransaction.flush()
                         LiteViewMemoryReclaimer.reclaimNow()
                     }
@@ -711,18 +713,23 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
 struct SettingsWindowConfigurator: NSViewRepresentable {
     @MainActor static var savedSettingsWindowFrame: NSRect?
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async {
-            guard let window = view.window else { return }
-            configure(window: window, context: context)
+    func makeNSView(context: Context) -> WindowAttachCallbackView {
+        let view = WindowAttachCallbackView(frame: .zero)
+        view.onWillAttachToWindow = { window in
+            MainActor.assumeIsolated {
+                configure(window: window, context: context)
+            }
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            guard let window = nsView.window else { return }
+    func updateNSView(_ nsView: WindowAttachCallbackView, context: Context) {
+        nsView.onWillAttachToWindow = { window in
+            MainActor.assumeIsolated {
+                configure(window: window, context: context)
+            }
+        }
+        if let window = nsView.window {
             configure(window: window, context: context)
         }
     }
@@ -733,13 +740,12 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
 
     @MainActor
     static func restoreSettingsWindowFrameIfNeeded(_ window: NSWindow) {
-        guard window.frame.width < 200 || window.frame.height < 200 else { return }
-        if let saved = savedSettingsWindowFrame, saved.width >= 200, saved.height >= 200 {
-            window.setFrame(saved, display: true)
-        } else {
-            let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            let w: CGFloat = 500
-            let h: CGFloat = 500
+        if window.frame.width < 600 || window.frame.height < 480 {
+            let screenFrame = LiquidGlassWindowConfigurator.activeScreenForMainWindow(window)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let w: CGFloat = savedSettingsWindowFrame?.width ?? 920
+            let h: CGFloat = savedSettingsWindowFrame?.height ?? 672
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             window.setFrame(
                 NSRect(
                     x: (screenFrame.midX - w * 0.5).rounded(),
@@ -747,8 +753,10 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
                     width: w,
                     height: h
                 ),
-                display: true
+                display: window.isVisible,
+                animate: false
             )
+            CATransaction.commit()
         }
     }
 
@@ -766,7 +774,7 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
         if SettingsNavigationState.shared.isSettingsWindowVisible {
             Self.restoreSettingsWindowFrameIfNeeded(window)
         }
-        if window.frame.width >= 200 && window.frame.height >= 200 {
+        if window.frame.width >= 600 && window.frame.height >= 480 {
             Self.savedSettingsWindowFrame = window.frame
         }
         if context.coordinator.configuredWindow !== window {
@@ -811,31 +819,14 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
 
             let closeToken = nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak window] _ in
                 MainActor.assumeIsolated {
-                    if let window, window.frame.width >= 200 && window.frame.height >= 200 {
+                    if let window, window.frame.width >= 600 && window.frame.height >= 480 {
                         SettingsWindowConfigurator.savedSettingsWindowFrame = window.frame
                     }
-                    window?.contentView?.layer?.contents = nil
                     SettingsNavigationState.shared.isSettingsWindowVisible = false
                     AppleOfficialIconCache.clear()
                     LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows(excluding: window)
                     CATransaction.flush()
                     LiteViewMemoryReclaimer.reclaimNow()
-
-                    DispatchQueue.main.async { [weak window] in
-                        if let window, !window.isVisible {
-                            window.contentView?.layer?.contents = nil
-                            window.setFrame(
-                                NSRect(x: window.frame.origin.x, y: window.frame.origin.y, width: 1, height: 1),
-                                display: false
-                            )
-                        }
-                        CATransaction.flush()
-                        LiteViewMemoryReclaimer.reclaimNow()
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        CATransaction.flush()
-                        LiteViewMemoryReclaimer.reclaimNow()
-                    }
                 }
             }
             windowObservers.append(closeToken)
@@ -870,19 +861,25 @@ struct LiteViewApp: App {
     private func openOrFocusMainWindow(centerOnScreen: Bool = false) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        if !vm.isMainWindowVisible {
-            vm.isMainWindowVisible = true
-        }
-        vm.restoreCurrentMediaIfNeeded()
         if let existing = findExistingMainWindow() {
-            let shouldCenter = centerOnScreen || !existing.isVisible || existing.frame.width < 200 || existing.frame.height < 200
-            LiquidGlassWindowConfigurator.restoreMainWindowFrameIfNeeded(existing, forceCenter: shouldCenter)
+            // 先在窗口上屏前同步设置到目标居中位置，再挂载内容与显示，彻底杜绝从底部弹出再跳动
+            let shouldCenter = centerOnScreen || !existing.isVisible || existing.frame.width < 480 || existing.frame.height < 360
+            if shouldCenter {
+                LiquidGlassWindowConfigurator.shouldCenterNextAppearance = false
+                LiquidGlassWindowConfigurator.centerWindowOnActiveScreen(existing)
+            }
+            if !vm.isMainWindowVisible {
+                vm.isMainWindowVisible = true
+            }
+            vm.restoreCurrentMediaIfNeeded()
             existing.deminiaturize(nil)
             existing.makeKeyAndOrderFront(nil)
         } else {
-            if centerOnScreen {
-                LiquidGlassWindowConfigurator.shouldCenterNextAppearance = true
+            if !vm.isMainWindowVisible {
+                vm.isMainWindowVisible = true
             }
+            vm.restoreCurrentMediaIfNeeded()
+            LiquidGlassWindowConfigurator.shouldCenterNextAppearance = true
             openWindow(id: "main")
         }
     }
@@ -952,7 +949,11 @@ struct LiteViewApp: App {
                 if vm.isMainWindowVisible {
                     MainView(vm: vm)
                 } else {
-                    Color.clear.frame(width: 1, height: 1)
+                    Color.clear
+                        .frame(
+                            width: LiquidGlassWindowConfigurator.savedMainWindowSize.width,
+                            height: LiquidGlassWindowConfigurator.savedMainWindowSize.height
+                        )
                 }
             }
             .background(LiquidGlassWindowConfigurator(vm: vm))
@@ -986,6 +987,8 @@ struct LiteViewApp: App {
                 }
         }
         .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1020, height: 652)
+        .defaultPosition(.center)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("打开图片或文件夹...") {
@@ -1077,16 +1080,18 @@ struct LiteViewApp: App {
             }
         }
 
-        // 原生系统级「设置」弹出窗口（通过顶部菜单 LiteView -> 设置... 或 ⌘, 进入；关闭后立即卸载视图树释放内存）
+        // 原生系统级「设置」弹出窗口（通过顶部菜单 Plane -> 设置... 或 ⌘, 进入；关闭后卸载视图树释放内存，同时保持窗口几何不被缩为 1x1）
         Settings {
             Group {
                 if settingsNav.isSettingsWindowVisible {
                     SettingsWindowView(vm: vm)
                 } else {
-                    Color.clear.frame(width: 1, height: 1)
+                    Color.clear.frame(width: 920, height: 672)
                 }
             }
             .background(SettingsWindowConfigurator())
         }
+        .defaultSize(width: 920, height: 672)
+        .defaultPosition(.center)
     }
 }
