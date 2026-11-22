@@ -2022,7 +2022,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         saveItem.target = self
         menu.addItem(saveItem)
 
-        let openItem = NSMenuItem(title: "在 LiteView 中打开", action: #selector(contextOpenImage), keyEquivalent: "")
+        let openItem = NSMenuItem(title: "在 Plane 中打开", action: #selector(contextOpenImage), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
 

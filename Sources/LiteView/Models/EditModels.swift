@@ -147,7 +147,7 @@ enum ActualSizeScaleBasis: String, CaseIterable, Identifiable {
 
 /// 视频截取当前画面后的处理方式
 enum VideoFrameCaptureAction: String, CaseIterable, Identifiable {
-    case openInEditor = "在 LiteView 中打开编辑"
+    case openInEditor = "在 Plane 中打开编辑"
     case saveAndQuickAccess = "保存文件并弹出快览悬浮窗"
 
     var id: String { rawValue }

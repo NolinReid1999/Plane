@@ -1116,7 +1116,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         case .recording, .paused:
             let symbolName = recording.state == .paused ? "pause.circle.fill" : "record.circle.fill"
             let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .semibold)
-            let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "LiteView 正在录屏")?
+            let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Plane 正在录屏")?
                 .withSymbolConfiguration(cfg)
             img?.isTemplate = true
             button.image = img
@@ -1136,8 +1136,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             } else {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
                 let symImg = (
-                    NSImage(systemSymbolName: prefs.menuBarIconSymbol, accessibilityDescription: "LiteView")
-                    ?? NSImage(systemSymbolName: "camera.aperture", accessibilityDescription: "LiteView")
+                    NSImage(systemSymbolName: prefs.menuBarIconSymbol, accessibilityDescription: "Plane")
+                    ?? NSImage(systemSymbolName: "camera.aperture", accessibilityDescription: "Plane")
                 )?.withSymbolConfiguration(cfg)
                 symImg?.isTemplate = true
                 img = symImg

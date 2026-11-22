@@ -71,8 +71,8 @@ func renderBackground(scale: Int) -> NSBitmapImageRep {
     )!
     ctx.drawRadialGradient(glow2, startCenter: CGPoint(x: 500, y: 290), startRadius: 0, endCenter: CGPoint(x: 500, y: 290), endRadius: 270, options: [])
 
-    // 3. Header: "LiteView" + version pill + subtitle
-    let titleStr = NSAttributedString(string: "LiteView", attributes: [
+    // 3. Header: "Plane" + version pill + subtitle
+    let titleStr = NSAttributedString(string: "Plane", attributes: [
         .font: NSFont.systemFont(ofSize: 22, weight: .bold),
         .foregroundColor: NSColor(calibratedRed: 0.11, green: 0.14, blue: 0.22, alpha: 1.0)
     ])
@@ -117,7 +117,7 @@ func renderBackground(scale: Int) -> NSBitmapImageRep {
     badgeStr.draw(at: NSPoint(x: badgeRect.minX + badgePadX, y: badgeRect.minY + (badgeH - badgeTextSize.height) * 0.5 - 0.5))
     NSGraphicsContext.restoreGraphicsState()
 
-    let subStr = NSAttributedString(string: "将 LiteView 拖移到「应用程序」以完成安装", attributes: [
+    let subStr = NSAttributedString(string: "将 Plane 拖移到「应用程序」以完成安装", attributes: [
         .font: NSFont.systemFont(ofSize: 12.5, weight: .regular),
         .foregroundColor: NSColor(calibratedRed: 0.36, green: 0.41, blue: 0.50, alpha: 0.92)
     ])

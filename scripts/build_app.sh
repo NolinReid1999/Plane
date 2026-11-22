@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Release LiteView.app into dist/LiteView.app (or custom output path as $1)
+# Build Release Plane.app into dist/Plane.app (or custom output path as $1)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT_APP="${1:-$ROOT/dist/LiteView.app}"
+OUT_APP="${1:-$ROOT/dist/Plane.app}"
 SIGN_ID="${CODESIGN_IDENTITY:--}"
-TMP_STAGE="/tmp/LiteView_build_stage_$$"
+TMP_STAGE="/tmp/Plane_build_stage_$$"
 trap 'rm -rf "$TMP_STAGE"' EXIT
 
 echo "==> [1/3] Compiling Release binary (SwiftPM)..."
 swift build --package-path "$ROOT" -c release
-BIN_PATH="$(swift build --package-path "$ROOT" -c release --show-bin-path)/LiteView"
+BIN_PATH="$(swift build --package-path "$ROOT" -c release --show-bin-path)/Plane"
 
 echo "==> [2/3] Assembling clean app bundle in $TMP_STAGE..."
-STAGE_APP="$TMP_STAGE/LiteView.app"
+STAGE_APP="$TMP_STAGE/Plane.app"
 mkdir -p "$STAGE_APP/Contents/MacOS" "$STAGE_APP/Contents/Resources"
-cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/LiteView"
-chmod +x "$STAGE_APP/Contents/MacOS/LiteView"
+cp "$BIN_PATH" "$STAGE_APP/Contents/MacOS/Plane"
+chmod +x "$STAGE_APP/Contents/MacOS/Plane"
 cp "$ROOT/Resources/Info.plist" "$STAGE_APP/Contents/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$STAGE_APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/Resources/MenuBarIconTemplate.png" "$STAGE_APP/Contents/Resources/MenuBarIconTemplate.png"

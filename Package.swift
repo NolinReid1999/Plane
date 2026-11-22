@@ -2,16 +2,16 @@
 import PackageDescription
 
 let package = Package(
-    name: "LiteView",
+    name: "Plane",
     platforms: [
         .macOS("26.0")
     ],
     products: [
-        .executable(name: "LiteView", targets: ["LiteView"])
+        .executable(name: "Plane", targets: ["Plane"])
     ],
     targets: [
         .executableTarget(
-            name: "LiteView",
+            name: "Plane",
             path: "Sources/LiteView",
             swiftSettings: [
                 .swiftLanguageMode(.v5)

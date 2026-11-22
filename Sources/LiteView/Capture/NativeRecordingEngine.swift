@@ -1326,7 +1326,7 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
             win?.showKeystroke(text)
         }
         svc.onPermissionMissing = { [weak self] in
-            self?.onRecordingError?("未授予「输入监控 / 辅助功能」权限，其他应用的按键需在系统设置中勾选 LiteView 后显示")
+            self?.onRecordingError?("未授予「输入监控 / 辅助功能」权限，其他应用的按键需在系统设置中勾选 Plane 后显示")
         }
         svc.start()
         keystrokeWindow = win
@@ -2172,7 +2172,7 @@ private struct SnapzyRecordingStatusBarView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isFinalizing)
-                .help("实时录屏标注（LiteView 标注工具）")
+                .help("实时录屏标注（Plane 标注工具）")
 
                 // Discard (with confirmation for >= 3s recordings)
                 Button {

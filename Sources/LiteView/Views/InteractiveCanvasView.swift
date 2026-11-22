@@ -55,7 +55,7 @@ struct InteractiveCanvasView: NSViewRepresentable {
     let annotationFillShape: Bool
     let annotationOpacity: CGFloat
     var rectangleCornerRadiusRatio: CGFloat = 0.0
-    var watermarkText: String = "LiteView"
+    var watermarkText: String = "Plane"
     var watermarkStyle: WatermarkStyle = .tiled
     var watermarkFontName: String = "PingFang SC"
     var watermarkSizeRatio: CGFloat = 0.036
@@ -327,7 +327,7 @@ final class CanvasNSView: NSView {
     var annotationFillShape: Bool = false
     var annotationOpacity: CGFloat = 1.0
     var rectangleCornerRadiusRatio: CGFloat = 0.0
-    var watermarkText: String = "LiteView"
+    var watermarkText: String = "Plane"
     var watermarkStyle: WatermarkStyle = .tiled
     var watermarkFontName: String = "PingFang SC"
     var watermarkSizeRatio: CGFloat = 0.036

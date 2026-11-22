@@ -1,4 +1,4 @@
-# LiteView (macOS)
+# Plane（定界）(macOS)
 
 原生 macOS（Swift / SwiftUI / AppKit / Liquid Glass）媒体查看、标注、高级修图、截图录屏、钉图与轻量视频剪辑工具。当前版本：**1.0.0**。
 
@@ -7,10 +7,10 @@
 ## 快速命令
 
 ```bash
-# 1. 构建并签名 Release 版 LiteView.app（输出到 dist/LiteView.app）
+# 1. 构建并签名 Release 版 Plane.app（输出到 dist/Plane.app）
 ./scripts/build_app.sh
 
-# 2. 打包当前版本号的 DMG 安装包（输出到 dist/LiteView-<version>.dmg）
+# 2. 打包当前版本号的 DMG 安装包（输出到 dist/Plane-<version>.dmg）
 ./scripts/build_dmg.sh
 
 # 3. 升级版本号并直接打包新版本 DMG（自动修改 Resources/Info.plist）

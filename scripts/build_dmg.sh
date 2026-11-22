@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build LiteView-<version>.dmg into dist/ (or custom output directory as $2)
+# Build Plane-<version>.dmg into dist/ (or custom output directory as $2)
 # Usage:
 #   ./scripts/build_dmg.sh            # uses CFBundleShortVersionString in Resources/Info.plist
-#   ./scripts/build_dmg.sh 1.0.1      # bumps Resources/Info.plist to 1.0.1 and packages LiteView-1.0.1.dmg
+#   ./scripts/build_dmg.sh 1.0.1      # bumps Resources/Info.plist to 1.0.1 and packages Plane-1.0.1.dmg
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLIST="$ROOT/Resources/Info.plist"
 
@@ -16,9 +16,9 @@ else
 fi
 
 OUT_DIR="${2:-$ROOT/dist}"
-OUT_DMG="$OUT_DIR/LiteView-$VERSION.dmg"
-VOL_NAME="LiteView $VERSION"
-WORK_TMP="/tmp/LiteView_dmg_work_$$"
+OUT_DMG="$OUT_DIR/Plane-$VERSION.dmg"
+VOL_NAME="Plane $VERSION"
+WORK_TMP="/tmp/Plane_dmg_work_$$"
 RW_DMG="$WORK_TMP/rw.dmg"
 FINAL_TMP_DMG="$WORK_TMP/final.dmg"
 BG_DIR="$WORK_TMP/bg"
@@ -34,8 +34,8 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$WORK_TMP" "$BG_DIR" "$OUT_DIR"
 
-echo "==> [1/5] Building & signing LiteView.app (v$VERSION)..."
-"$ROOT/scripts/build_app.sh" "$WORK_TMP/LiteView.app"
+echo "==> [1/5] Building & signing Plane.app (v$VERSION)..."
+"$ROOT/scripts/build_app.sh" "$WORK_TMP/Plane.app"
 
 echo "==> [2/5] Rendering Retina HiDPI installer background..."
 swift "$ROOT/scripts/make_dmg_bg.swift" "$VERSION" "$BG_DIR"
@@ -47,9 +47,9 @@ ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"
 DEV="$(echo "$ATTACH_OUT" | awk '/Apple_HFS/{print $1; exit}')"
 VOL="$(echo "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\//{print $NF; exit}')"
 
-ditto --noextattr --norsrc "$WORK_TMP/LiteView.app" "$VOL/LiteView.app"
-xattr -cr "$VOL/LiteView.app"
-codesign --verify --deep --strict "$VOL/LiteView.app"
+ditto --noextattr --norsrc "$WORK_TMP/Plane.app" "$VOL/Plane.app"
+xattr -cr "$VOL/Plane.app"
+codesign --verify --deep --strict "$VOL/Plane.app"
 
 ln -s /Applications "$VOL/Applications"
 
@@ -58,7 +58,7 @@ cp "$BG_DIR/background.tiff" "$VOL/.background/background.tiff"
 SetFile -a V "$VOL/.background"
 chflags hidden "$VOL/.background"
 
-cp "$WORK_TMP/LiteView.app/Contents/Resources/AppIcon.icns" "$VOL/.VolumeIcon.icns"
+cp "$WORK_TMP/Plane.app/Contents/Resources/AppIcon.icns" "$VOL/.VolumeIcon.icns"
 SetFile -a V "$VOL/.VolumeIcon.icns"
 chflags hidden "$VOL/.VolumeIcon.icns"
 SetFile -a C "$VOL"

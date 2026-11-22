@@ -204,7 +204,7 @@ private struct SettingsSearchEntry: Identifiable {
             g("显示菜单栏图标", .general, "menu bar icon"),
             g("外观 浅色 深色 材质", .general, "appearance theme dark light glass material"),
             g("保存位置 与 文件命名", .general, "export directory folder naming template"),
-            c("包含 LiteView 自身窗口", .general, "app own window"),
+            c("包含 Plane 自身窗口", .general, "app own window"),
             c("隐藏桌面图标与小组件", .general, "desktop icons widgets"),
             c("选区暗色遮罩", .general, "overlay selection"),
             c("自动识别窗口", .general, "detect window"),
@@ -249,7 +249,7 @@ private struct SettingsSearchEntry: Identifiable {
             g("视频默认打开方式绑定 / 格式绑定", .permissions, "default open associate mp4 mov m4v mkv webm avi format"),
             g("导入 / 导出配置", .advanced, "config backup"),
             g("恢复默认设置", .advanced, "reset defaults"),
-            g("关于 LiteView", .about, "version")
+            g("关于 Plane", .about, "version plane 定界")
         ]
     }()
 }
@@ -265,12 +265,7 @@ struct SettingsWindowView: View {
     @FocusState private var isSearchFocused: Bool
 
     private var appVersionText: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        return "v\(version)"
-    }
-
-    private var buildText: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
     }
 
     private var searchResults: [SettingsSearchEntry] {
@@ -379,12 +374,12 @@ struct SettingsWindowView: View {
                         .frame(width: 40, height: 40)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("LiteView")
+                    Text("Plane")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
                     HStack(spacing: 5) {
                         Circle().fill(Color.green).frame(width: 6.5, height: 6.5)
-                        Text("\(appVersionText) (\(buildText))")
-                            .font(.system(size: 11.5))
+                        Text(appVersionText)
+                            .font(.system(size: 11.5).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -511,7 +506,7 @@ struct SettingsWindowView: View {
                         if nav.mediaPane == .image { ImageSettingsPage(vm: vm) } else { VideoSettingsPage(vm: vm) }
                     case .permissions: PermissionsSettingsPage()
                     case .advanced: AdvancedSettingsPage(prefs: prefs)
-                    case .about: AboutSettingsPage(prefs: prefs, version: appVersionText, build: buildText)
+                    case .about: AboutSettingsPage(prefs: prefs, version: appVersionText)
                     }
                 }
                 .padding(.horizontal, 26)
@@ -873,8 +868,8 @@ private struct CaptureSettingsPage: View {
         VStack(alignment: .leading, spacing: 20) {
             SettingsCardSection(title: "应用、窗口与桌面") {
                 ToggleGrid {
-                    ToggleCell(title: "截图包含 LiteView", info: "默认排除 LiteView 窗口本身，开启后可用于制作教程", isOn: $prefs.includeOwnAppInCapture)
-                    ToggleCell(title: "录屏包含 LiteView", isOn: $prefs.includeOwnAppInRecording)
+                    ToggleCell(title: "截图包含 Plane", info: "默认排除 Plane 窗口本身，开启后可用于制作教程", isOn: $prefs.includeOwnAppInCapture)
+                    ToggleCell(title: "录屏包含 Plane", isOn: $prefs.includeOwnAppInRecording)
                     ToggleCell(title: "隐藏桌面图标", isOn: $prefs.hideDesktopIcons)
                     ToggleCell(title: "隐藏桌面小组件", isOn: $prefs.hideDesktopWidgets)
                 }
@@ -1517,7 +1512,7 @@ private struct CaptureSettingsPage: View {
             case .save:
                 showToast("弹出「另存为…」保存面板")
             case .open:
-                showToast("在 LiteView 主窗口打开此图")
+                showToast("在 Plane 主窗口打开此图")
             case .delete:
                 showToast("删除原图并关闭钉图")
             case .close:
@@ -2298,7 +2293,7 @@ private struct MenuBarSettingsPage: View {
 
             // 2. 状态栏图标与设置
             SettingsCardSection(title: "状态栏图标") {
-                ToggleCell(title: "显示菜单栏图标", hint: "在 macOS 顶部菜单栏显示 LiteView 快捷图标", isOn: $prefs.showMenuBarIcon)
+                ToggleCell(title: "显示菜单栏图标", hint: "在 macOS 顶部菜单栏显示 Plane 快捷图标", isOn: $prefs.showMenuBarIcon)
                 ToggleCell(title: "录制时显示计时", hint: "录制期间在图标旁显示 00:00 录屏时长", isOn: $prefs.recordingShowTimeOnMenuBar)
                 settingsDivider()
                 HStack(spacing: 8) {
@@ -2578,7 +2573,7 @@ private struct PermissionsSettingsPage: View {
                 permissionRow(
                     icon: "rectangle.inset.filled.and.person.filled",
                     name: "屏幕录制",
-                    hint: "用于截图、滚动长截图与系统音频录制；升级重签后若仍被拒绝，请在系统设置中「-」移除再「+」重新添加 LiteView",
+                    hint: "用于截图、滚动长截图与系统音频录制；升级重签后若仍被拒绝，请在系统设置中「-」移除再「+」重新添加 Plane",
                     required: true,
                     granted: screenGranted,
                     label: screenGranted ? "已授权" : "未授权",
@@ -2632,7 +2627,7 @@ private struct PermissionsSettingsPage: View {
                 permissionRow(
                     icon: "keyboard.fill",
                     name: "输入监控",
-                    hint: "录屏时捕获外部应用的全局按键并显示按键 HUD 需要；升级重签后若失效，请在系统设置中移除再重新添加 LiteView",
+                    hint: "录屏时捕获外部应用的全局按键并显示按键 HUD 需要；升级重签后若失效，请在系统设置中移除再重新添加 Plane",
                     required: false,
                     granted: inputMonitoringGranted,
                     label: inputMonitoringGranted ? "已授权" : "未授权",
@@ -2670,7 +2665,7 @@ private struct PermissionsSettingsPage: View {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                 } label: {
-                    Label("在访达中定位 LiteView", systemImage: "app.badge.checkmark")
+                    Label("在访达中定位 Plane", systemImage: "app.badge.checkmark")
                 }
                 Spacer()
             }
@@ -2761,11 +2756,11 @@ private struct AdvancedSettingsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SettingsCardSection(title: "配置备份") {
-                SettingsRow(title: "导入配置", info: "从 .plist 备份文件恢复全部 LiteView 偏好设置") {
+                SettingsRow(title: "导入配置", info: "从 .plist 备份文件恢复全部 Plane 偏好设置") {
                     Button("导入…") { importConfig() }.controlSize(.small)
                 }
                 settingsDivider()
-                SettingsRow(title: "导出配置", info: "将当前全部 LiteView 偏好设置导出保存为 .plist 备份文件") {
+                SettingsRow(title: "导出配置", info: "将当前全部 Plane 偏好设置导出保存为 .plist 备份文件") {
                     Button("导出…") { exportConfig() }.controlSize(.small)
                 }
                 settingsDivider()
@@ -2785,7 +2780,7 @@ private struct AdvancedSettingsPage: View {
 
     private func exportConfig() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "LiteView-config.plist"
+        panel.nameFieldStringValue = "Plane-config.plist"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try prefs.exportConfiguration(to: url) } catch {
@@ -2802,7 +2797,7 @@ private struct AdvancedSettingsPage: View {
             try prefs.importConfiguration(from: url)
             let alert = NSAlert()
             alert.messageText = "配置已导入"
-            alert.informativeText = "部分设置需要重启 LiteView 后完全生效。"
+            alert.informativeText = "部分设置需要重启 Plane 后完全生效。"
             alert.runModal()
         } catch {
             NSAlert(error: error).runModal()
@@ -2812,11 +2807,31 @@ private struct AdvancedSettingsPage: View {
 
 // MARK: - Page: About
 
+// MARK: - Plane Release & Official Website Configuration
+
+private enum PlaneReleaseConfig {
+    /// 后续上线 App 官网后在此填入正式地址（例如 "https://plane.app"），软件更新页将自动展示官网链接
+    static let officialWebsiteURLString: String = ""
+    /// 后续接入在线版本检测接口（如 appcast.xml / latest.json）时在此填入地址
+    static let updateFeedURLString: String = ""
+
+    static var officialWebsiteURL: URL? {
+        let trimmed = officialWebsiteURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(string: trimmed)
+    }
+
+    static var updateFeedURL: URL? {
+        let trimmed = updateFeedURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(string: trimmed)
+    }
+}
+
 private struct AboutSettingsPage: View {
     @ObservedObject var prefs: CapturePreferences
     @ObservedObject private var nav = SettingsNavigationState.shared
     let version: String
-    let build: String
 
     @State private var isCheckingUpdates: Bool = false
     @State private var updateMessage: String? = nil
@@ -2826,13 +2841,13 @@ private struct AboutSettingsPage: View {
         isCheckingUpdates = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             isCheckingUpdates = false
-            updateMessage = "已是最新版本：LiteView \(version)"
+            updateMessage = "已是最新版本：Plane \(version)"
         }
     }
 
     var body: some View {
         VStack(spacing: 16) {
-            // App Header
+            // App Header（仅设置信息页同时展示英文名与中文名：Plane - 定界）
             VStack(spacing: 8) {
                 if let icon = LiteViewBrandIcon.appIconImage() {
                     Image(nsImage: icon)
@@ -2840,13 +2855,13 @@ private struct AboutSettingsPage: View {
                         .scaledToFit()
                         .frame(width: 84, height: 84)
                 }
-                Text("LiteView")
+                Text("Plane - 定界")
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                 Text("macOS 原生看图、截图与录屏")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                Text("\(version) (\(build))")
-                    .font(.system(size: 11).monospacedDigit())
+                Text(version)
+                    .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
@@ -2864,24 +2879,47 @@ private struct AboutSettingsPage: View {
             if nav.aboutSubTab == 0 {
                 // 标签 1: 信息
                 SettingsCardSection(title: "基本信息") {
-                    SettingsRow(title: "Bundle Identifier", description: Bundle.main.bundleIdentifier ?? "com.nolin.LiteView") {
+                    SettingsRow(title: "开发者：NolinReid", description: "协助开发：Antigravity") {
                         EmptyView()
                     }
                     settingsDivider()
-                    SettingsRow(title: "开发者与致谢", description: "截图录屏交互与偏好架构参考开源项目 Snapzy (BSD 3-Clause, © 2026 Trong Duong Duc)") {
-                        Link("访问 Snapzy 开源项目", destination: URL(string: "https://github.com/duongductrong/Snapzy")!)
+                    SettingsRow(
+                        title: "致谢",
+                        description: "截图、录屏交互与偏好架构参考开源项目 Snapzy（BSD 3-Clause, © 2026 Trong Duong Duc）；其余模块均基于 Apple 原生系统框架构建",
+                        descriptionLineLimit: 2
+                    ) {
+                        Link("访问 Snapzy", destination: URL(string: "https://github.com/duongductrong/Snapzy")!)
                             .font(.system(size: 12))
                     }
                 }
             } else {
                 // 标签 2: 软件更新
                 SettingsCardSection(title: "检查更新") {
-                    SettingsRow(title: "当前状态", description: updateMessage ?? "已是最新版本 LiteView \(version)") {
+                    SettingsRow(title: "当前状态", description: updateMessage ?? "已是最新版本 Plane \(version)") {
                         Button(isCheckingUpdates ? "正在检查…" : "检查更新…") {
                             triggerUpdateCheck()
                         }
                         .disabled(isCheckingUpdates)
                         .controlSize(.small)
+                    }
+                    settingsDivider()
+                    if let siteURL = PlaneReleaseConfig.officialWebsiteURL {
+                        SettingsRow(title: "官方网站", description: siteURL.absoluteString) {
+                            Link("访问官网", destination: siteURL)
+                                .font(.system(size: 12))
+                        }
+                    } else {
+                        SettingsRow(title: "官方网站", description: "预留官网入口（上线后写入 PlaneReleaseConfig.officialWebsiteURLString 即可启用）") {
+                            Text("敬请期待")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color.primary.opacity(0.06))
+                                )
+                        }
                     }
                     settingsDivider()
                     ToggleGrid {
@@ -3481,7 +3519,7 @@ private struct DefaultFileAssociationSection: View {
         SettingsCardSection(title: category.sectionTitle) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
-                    Text("将 LiteView 设为双击打开以下格式时的系统默认应用（已绑定 \(boundCount)/\(formats.count)）")
+                    Text("将 Plane 设为双击打开以下格式时的系统默认应用（已绑定 \(boundCount)/\(formats.count)）")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -3580,7 +3618,7 @@ private struct DefaultFileAssociationSection: View {
     }
 
     private func refreshStatuses() {
-        let myBundleID = Bundle.main.bundleIdentifier ?? "com.nolin.LiteView"
+        let myBundleID = Bundle.main.bundleIdentifier ?? "com.nolin.Plane"
         let myBundleURL = Bundle.main.bundleURL.standardizedFileURL
         var next: [String: MediaFormatHandlerStatus] = [:]
 
@@ -3597,7 +3635,7 @@ private struct DefaultFileAssociationSection: View {
                 previousNonLiteViewApps[item.id] = url
             }
             let appName: String = {
-                if isMine { return "LiteView" }
+                if isMine { return "Plane" }
                 guard let url = handlerURL else { return "系统默认" }
                 return FileManager.default.displayName(atPath: url.path)
             }()
@@ -3636,7 +3674,7 @@ private struct DefaultFileAssociationSection: View {
                 statusBanner = "设置 \(item.title) 默认应用失败：\(err.localizedDescription)"
             } else {
                 statusBanner = bindToLiteView
-                    ? "已将 \(item.title) 默认打开方式绑定为 LiteView"
+                    ? "已将 \(item.title) 默认打开方式绑定为 Plane"
                     : "已恢复 \(item.title) 的默认打开方式"
             }
         }
@@ -3658,7 +3696,7 @@ private struct DefaultFileAssociationSection: View {
             refreshStatuses()
             isUpdating = false
             statusBanner = bindToLiteView
-                ? "已将所列全部格式绑定为 LiteView 默认打开"
+                ? "已将所列全部格式绑定为 Plane 默认打开"
                 : "已恢复所列全部格式的系统默认打开方式"
         }
     }
@@ -3701,13 +3739,15 @@ private struct SettingsRow<Control: View>: View {
     var description: String = ""
     var info: String = ""
     var pending: Bool = false
+    var descriptionLineLimit: Int = 1
     @ViewBuilder let control: () -> Control
 
-    init(title: String, description: String = "", info: String = "", pending: Bool = false, @ViewBuilder control: @escaping () -> Control) {
+    init(title: String, description: String = "", info: String = "", pending: Bool = false, descriptionLineLimit: Int = 1, @ViewBuilder control: @escaping () -> Control) {
         self.title = title
         self.description = description
         self.info = info
         self.pending = pending
+        self.descriptionLineLimit = descriptionLineLimit
         self.control = control
     }
 
@@ -3729,7 +3769,7 @@ private struct SettingsRow<Control: View>: View {
                     Text(description)
                         .font(.system(size: 12))
                         .foregroundStyle(Color.secondary)
-                        .lineLimit(1)
+                        .lineLimit(descriptionLineLimit)
                         .truncationMode(.middle)
                 }
             }

@@ -1,4 +1,4 @@
-# LiteView 开发与 AI 快速接手指南（v1.0.0）
+# Plane（定界）开发与 AI 快速接手指南（v1.0.0）
 
 > **目的**：帮助在另一台 Mac 上接手的开发者或 AI 助手以最小 Token 成本与时间准确理解代码结构、关键设计约束与打包发布流程，避免重复踩坑或引入回归。
 
@@ -6,10 +6,12 @@
 
 ## 1. 环境与技术栈
 
+- **应用名称**：全局显示 `Plane`；仅在设置 → 关于信息页显示 `Plane - 定界`；版本号格式 `1.0.0`（不附带 build 号括号）。
+- **官网与更新预留**：在 `Sources/LiteView/Views/SettingsWindowView.swift` 中的 `PlaneReleaseConfig` 填入 `officialWebsiteURLString` 与 `updateFeedURLString` 即可自动在「软件更新」页启用官网链接与更新源。
 - **平台与 SDK**：macOS 26.0+（`LSMinimumSystemVersion = 26.0`，开发与验证环境为 macOS 27.3 `arm64` / Xcode macOS 27.2 SDK），启用原生 Liquid Glass（`UIDesignRequiresCompatibility = false`）。
-- **语言与构建**：SwiftPM（`swift-tools-version: 6.0`，target 使用 `.swiftLanguageMode(.v5)`）+ 同步维护的 `LiteView.xcodeproj`。
+- **语言与构建**：SwiftPM（`swift-tools-version: 6.0`，target `Plane` 使用 `.swiftLanguageMode(.v5)`，源码目录仍位于 `Sources/LiteView`）+ 同步维护的 `LiteView.xcodeproj`（`PRODUCT_NAME = Plane`）。
 - **依赖**：**零第三方依赖**，全部基于系统框架（`SwiftUI`、`AppKit`、`CoreGraphics`、`CoreImage`、`CoreText`、`AVFoundation`、`ScreenCaptureKit`、`Photos`、`Vision`、`UniformTypeIdentifiers`）。
-- **Bundle ID**：`com.nolin.LiteView`（当前版本 `1.0.0`，`CFBundleVersion = 1`）。
+- **Bundle ID**：`com.nolin.Plane`（当前版本 `1.0.0`，`CFBundleVersion = 1`）。
 - **默认语言**：中文简体 UI（`CFBundleDevelopmentRegion = zh_CN`）。
 
 ---

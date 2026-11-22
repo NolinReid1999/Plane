@@ -118,7 +118,7 @@ records = [
     (".", "vSrn", "long", 1),
     (".", "vstl", "type", "icnv"),
     ("Applications", "Iloc", "blob", struct.pack(">IIHH4s", 464, 206, 0xFFFF, 0xFFFF, b"\x00\x00\x00\x00")),
-    ("LiteView.app", "Iloc", "blob", struct.pack(">IIHH4s", 176, 206, 0xFFFF, 0xFFFF, b"\x00\x00\x00\x00")),
+    ("Plane.app", "Iloc", "blob", struct.pack(">IIHH4s", 176, 206, 0xFFFF, 0xFFFF, b"\x00\x00\x00\x00")),
 ]
 # Sort strictly by (filename.lower(), code) as required by Finder B-tree
 records.sort(key=lambda r: (r[0].lower(), r[1]))

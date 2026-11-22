@@ -1548,7 +1548,7 @@ enum VideoEditorExporter {
     }
 
     static func uniqueAvailableURL(in directory: URL, baseName: String, extension ext: String) -> URL {
-        let cleanBase = baseName.isEmpty ? "LiteViewVideo" : baseName
+        let cleanBase = baseName.isEmpty ? "PlaneVideo" : baseName
         var candidate = directory.appendingPathComponent("\(cleanBase).\(ext)")
         var index = 1
         while FileManager.default.fileExists(atPath: candidate.path) {

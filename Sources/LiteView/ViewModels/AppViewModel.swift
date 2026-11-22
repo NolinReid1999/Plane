@@ -179,11 +179,15 @@ final class AppViewModel: ObservableObject {
     @Published var isGridMode: Bool = false {
         didSet {
             if isGridMode {
+                if let cur = currentEntry, !editState.isClean {
+                    savedEditStatesByEntryID[cur.id] = editState
+                }
                 videoPlayer.stopAndRelease()
                 isInfoExpanded = false
                 sourceCIImage = nil
                 renderedBaseCGImage = nil
                 renderedEntryID = nil
+                loadingEntryID = nil
                 originalUnbakedSourceCIImage = nil
                 uneditedCGImageCache = nil
                 uneditedCacheEntryID = nil
@@ -199,7 +203,7 @@ final class AppViewModel: ObservableObject {
                         if videoPlayer.currentURL?.standardizedFileURL != target.url?.standardizedFileURL {
                             selectImage(at: safeIdx, savePreviousEdit: false)
                         }
-                    } else if renderedEntryID != target.id && loadingEntryID != target.id {
+                    } else if (renderedEntryID != target.id || renderedBaseCGImage == nil) && loadingEntryID != target.id {
                         selectImage(at: safeIdx, savePreviousEdit: false)
                     }
                 }
@@ -579,7 +583,7 @@ final class AppViewModel: ObservableObject {
     @Published var annotationFillShape: Bool = false
     @Published var annotationOpacity: CGFloat = 1.0
     @Published var rectangleCornerRadiusRatio: CGFloat = 0.0
-    @Published var watermarkText: String = "LiteView"
+    @Published var watermarkText: String = "Plane"
     @Published var watermarkStyle: WatermarkStyle = .tiled
     @Published var watermarkFontName: String = "PingFang SC"
     @Published var watermarkSizeRatio: CGFloat = 0.036
@@ -737,7 +741,7 @@ final class AppViewModel: ObservableObject {
     }
 
     var currentTitle: String {
-        currentEntry?.title ?? "LiteView"
+        currentEntry?.title ?? "Plane"
     }
 
     var currentSubtitle: String {
@@ -1250,7 +1254,7 @@ final class AppViewModel: ObservableObject {
         ImageCacheService.shared.fetchSystemPhotosLibraryEntries(limit: 5000) { [weak self] status, fetched in
             guard let self, self.photosLibraryRequestID == requestID else { return }
             if status != .authorized && status != .limited {
-                self.showToast("请在「系统设置 → 隐私与安全性 → 照片」中允许 LiteView 访问")
+                self.showToast("请在「系统设置 → 隐私与安全性 → 照片」中允许 Plane 访问")
                 return
             }
             // 照片文件夹与所有文件夹使用完全一致的排序与排列方向逻辑
@@ -1396,7 +1400,7 @@ final class AppViewModel: ObservableObject {
             "截屏", "截图", "录屏", "屏幕录制",
             "screenshot", "screen shot",
             "screen recording", "screen_recording", "recording",
-            "liteview", "snapzy"
+            "plane", "liteview", "snapzy"
         ]
         return keywords.contains { lower.contains($0) }
     }
@@ -1889,6 +1893,9 @@ final class AppViewModel: ObservableObject {
                     }
                 }
             }
+            if loadingEntryID == entry.id {
+                loadingEntryID = nil
+            }
             return
         }
 
@@ -1897,7 +1904,13 @@ final class AppViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             let ci = ImageCacheService.shared.loadCIImage(for: entry)
             DispatchQueue.main.async {
-                guard let self, self.currentEntry?.id == entry.id else { return }
+                guard let self else { return }
+                guard !self.isGridMode, self.currentEntry?.id == entry.id else {
+                    if self.loadingEntryID == entry.id {
+                        self.loadingEntryID = nil
+                    }
+                    return
+                }
                 self.uneditedCGImageCache = nil
                 self.uneditedCacheEntryID = nil
                 self.loadedAdjustAssetsEntryID = nil
@@ -1912,6 +1925,9 @@ final class AppViewModel: ObservableObject {
                 self.sourceCIImage = ci
                 self.recomputePreview()
                 self.renderedEntryID = entry.id
+                if self.loadingEntryID == entry.id {
+                    self.loadingEntryID = nil
+                }
                 LiteViewMemoryReclaimer.reclaimNow()
                 if self.isAdvancedEditMode {
                     self.refreshAdvancedEditAssetsIfNeeded()
@@ -4514,7 +4530,7 @@ final class AppViewModel: ObservableObject {
             let url = prefs.makeOutputURL(
                 kind: .screenshot,
                 ext: fmt.fileExtension,
-                context: CaptureContext(appName: "LiteViewVideo", windowTitle: nil, pixelWidth: cgImage.width, pixelHeight: cgImage.height)
+                context: CaptureContext(appName: "PlaneVideo", windowTitle: nil, pixelWidth: cgImage.width, pixelHeight: cgImage.height)
             )
             let ok = NativeCaptureEngine.writeImageFile(cgImage, to: url, format: fmt, scaleFactor: 1.0, lossyQuality: prefs.jpegQuality)
             if ok {
@@ -4580,7 +4596,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         let fmt = imageExportFormat
-        let baseName = currentEntry.map { URL(fileURLWithPath: $0.title).deletingPathExtension().lastPathComponent } ?? "LiteView-Edited"
+        let baseName = currentEntry.map { URL(fileURLWithPath: $0.title).deletingPathExtension().lastPathComponent } ?? "Plane-Edited"
         let specSnapshot = editState.outputSpec
         let origExt = bakedFormatExtension ?? currentEntry?.url?.pathExtension
         let currentURLSnapshot = currentEntry?.url?.standardizedFileURL

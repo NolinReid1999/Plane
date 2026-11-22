@@ -696,7 +696,7 @@ enum AfterCaptureAction: String, CaseIterable, Codable, Identifiable {
         case .showQuickAccess: return "显示快览悬浮窗"
         case .copyFile: return "自动复制到剪贴板"
         case .save: return "自动保存到目标目录"
-        case .openAnnotate: return "直接进入 LiteView 编辑 / 播放"
+        case .openAnnotate: return "直接进入 Plane 编辑 / 播放"
         }
     }
 
@@ -705,7 +705,7 @@ enum AfterCaptureAction: String, CaseIterable, Codable, Identifiable {
         case .showQuickAccess: return "在屏幕角落弹出快捷预览卡片（悬停、拖拽、钉图）"
         case .copyFile: return "自动拷贝高清原始像素 / 媒体到系统剪贴板"
         case .save: return "自动写入所选导出目录（关闭时仅存在临时缓存供快览）"
-        case .openAnnotate: return "捕获完成后自动唤醒 LiteView 主界面直接处理"
+        case .openAnnotate: return "捕获完成后自动唤醒 Plane 主界面直接处理"
         }
     }
 }
@@ -763,8 +763,8 @@ enum CaptureOutputKind: Sendable {
 
     var defaultTemplate: String {
         switch self {
-        case .screenshot: return "LiteView_{datetime}_{ms}"
-        case .recording: return "LiteView_Recording_{datetime}"
+        case .screenshot: return "Plane_{datetime}_{ms}"
+        case .recording: return "Plane_Recording_{datetime}"
         }
     }
 
@@ -871,9 +871,9 @@ enum CaptureOutputNaming {
     private static func fallbackBaseName(for kind: CaptureOutputKind, date: Date) -> String {
         switch kind {
         case .screenshot:
-            return "LiteView_\(formatDate(date, "yyyy-MM-dd_HH.mm.ss"))"
+            return "Plane_\(formatDate(date, "yyyy-MM-dd_HH.mm.ss"))"
         case .recording:
-            return "LiteView_Recording_\(formatDate(date, "yyyy-MM-dd_HH.mm.ss"))"
+            return "Plane_Recording_\(formatDate(date, "yyyy-MM-dd_HH.mm.ss"))"
         }
     }
 }
@@ -1079,7 +1079,7 @@ enum MenuBarIndependentActionKind: String, CaseIterable, Identifiable {
         case .openSettings: return "默认打开关于信息页"
         case .openCollage: return "默认打开系统文件选择"
         case .checkUpdates: return "打开更新页并检查最新版本"
-        case .quitApp: return "退出 LiteView 应用"
+        case .quitApp: return "退出 Plane 应用"
         }
     }
 
@@ -1507,7 +1507,7 @@ final class CapturePreferences: ObservableObject {
                         }
                     }
                 } catch {
-                    print("LiteView: SMAppService toggle error: \(error)")
+                    print("Plane: SMAppService toggle error: \(error)")
                 }
             }
         }
@@ -2220,7 +2220,7 @@ final class CapturePreferences: ObservableObject {
         } else {
             let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? URL(fileURLWithPath: NSTemporaryDirectory())
-            target = support.appendingPathComponent("LiteView/Captures", isDirectory: true)
+            target = support.appendingPathComponent("Plane/Captures", isDirectory: true)
         }
         try? fm.createDirectory(at: target, withIntermediateDirectories: true)
         return target
@@ -2447,7 +2447,7 @@ enum CapturePermissionHelper {
         • 若列表中已显示 LiteView 为开启状态却仍弹窗：请先选中 LiteView 点「-」删除旧记录，再点「+」重新添加「应用程序/LiteView.app」即可生效。
         """
         alert.addButton(withTitle: "打开系统设置")
-        alert.addButton(withTitle: "在访达中定位 LiteView")
+        alert.addButton(withTitle: "在访达中定位 Plane")
         alert.addButton(withTitle: "取消")
 
         let resp = alert.runModal()
