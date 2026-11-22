@@ -18,6 +18,7 @@
 		A10000090000000000000001 /* AdvancedEditPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000A0000000000000001 /* AdvancedEditPanelView.swift */; };
 		A100000A0000000000000001 /* CaptureModelsAndSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000100000000000000001 /* CaptureModelsAndSettings.swift */; };
 		A10000180000000000000001 /* SettingsWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000180000000000000001 /* SettingsWindowView.swift */; };
+		A10000190000000000000001 /* OnboardingWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000190000000000000001 /* OnboardingWindowView.swift */; };
 		A10000110000000000000001 /* NativeCaptureEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000110000000000000001 /* NativeCaptureEngine.swift */; };
 		A10000120000000000000001 /* CaptureSelectionOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000001 /* CaptureSelectionOverlay.swift */; };
 		A10000130000000000000001 /* ScrollingCaptureService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000001 /* ScrollingCaptureService.swift */; };
@@ -60,6 +61,7 @@
 		A20000170000000000000001 /* LiteViewMenuBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiteViewMenuBarController.swift; sourceTree = "<group>"; };
 		A200000C0000000000000001 /* VideoPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoPlayerView.swift; sourceTree = "<group>"; };
 		A20000180000000000000001 /* SettingsWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowView.swift; sourceTree = "<group>"; };
+		A20000190000000000000001 /* OnboardingWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingWindowView.swift; sourceTree = "<group>"; };
 		A20000210000000000000001 /* VideoEditorModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorModels.swift; sourceTree = "<group>"; };
 		A20000220000000000000001 /* VideoEditorServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorServices.swift; sourceTree = "<group>"; };
 		A20000230000000000000001 /* VideoEditorState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoEditorState.swift; sourceTree = "<group>"; };
@@ -178,6 +180,7 @@
 				A200000A0000000000000001 /* AdvancedEditPanelView.swift */,
 				A200000C0000000000000001 /* VideoPlayerView.swift */,
 				A20000180000000000000001 /* SettingsWindowView.swift */,
+				A20000190000000000000001 /* OnboardingWindowView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -263,6 +266,7 @@
 				A10000170000000000000001 /* LiteViewMenuBarController.swift in Sources */,
 				A100000B0000000000000001 /* VideoPlayerView.swift in Sources */,
 				A10000180000000000000001 /* SettingsWindowView.swift in Sources */,
+				A10000190000000000000001 /* OnboardingWindowView.swift in Sources */,
 				A10000210000000000000001 /* VideoEditorModels.swift in Sources */,
 				A10000220000000000000001 /* VideoEditorServices.swift in Sources */,
 				A10000230000000000000001 /* VideoEditorState.swift in Sources */,

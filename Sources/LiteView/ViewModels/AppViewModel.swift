@@ -129,7 +129,7 @@ final class AppViewModel: ObservableObject {
             if isAdvancedEditMode && activeAdvancedTab == .resize { refreshOutputSpecEstimate() }
         }
     }
-    @Published var swapSaveAndDoneBehavior: Bool = UserDefaults.standard.bool(forKey: "LiteView.swapSaveAndDoneBehavior") {
+    @Published var swapSaveAndDoneBehavior: Bool = UserDefaults.standard.object(forKey: "LiteView.swapSaveAndDoneBehavior") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(swapSaveAndDoneBehavior, forKey: "LiteView.swapSaveAndDoneBehavior")
         }
@@ -210,12 +210,12 @@ final class AppViewModel: ObservableObject {
             }
         }
     }
-    @Published var isTopBarPinned: Bool = UserDefaults.standard.bool(forKey: "LiteView.isTopBarPinned") {
+    @Published var isTopBarPinned: Bool = UserDefaults.standard.object(forKey: "LiteView.isTopBarPinned") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(isTopBarPinned, forKey: "LiteView.isTopBarPinned")
         }
     }
-    @Published var isBottomBarPinned: Bool = UserDefaults.standard.bool(forKey: "LiteView.isBottomBarPinned") {
+    @Published var isBottomBarPinned: Bool = UserDefaults.standard.object(forKey: "LiteView.isBottomBarPinned") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(isBottomBarPinned, forKey: "LiteView.isBottomBarPinned")
         }
@@ -488,19 +488,19 @@ final class AppViewModel: ObservableObject {
     }
 
     // 瀑布流 / 网格视图顶部控制栏状态
-    @Published var gridItemSize: CGFloat = (UserDefaults.standard.object(forKey: "LiteView.gridItemSize") as? CGFloat).map { min(max($0, 100), 320) } ?? 175 {
+    @Published var gridItemSize: CGFloat = (UserDefaults.standard.object(forKey: "LiteView.gridItemSize") as? CGFloat).map { min(max($0, 100), 320) } ?? 100 {
         didSet { UserDefaults.standard.set(gridItemSize, forKey: "LiteView.gridItemSize") }
     }
-    @Published var gridAspectMode: GalleryAspectMode = GalleryAspectMode(rawValue: UserDefaults.standard.string(forKey: "LiteView.gridAspectMode") ?? "") ?? .square {
+    @Published var gridAspectMode: GalleryAspectMode = GalleryAspectMode(rawValue: UserDefaults.standard.string(forKey: "LiteView.gridAspectMode") ?? "") ?? .originalApple {
         didSet { UserDefaults.standard.set(gridAspectMode.rawValue, forKey: "LiteView.gridAspectMode") }
     }
-    @Published var gridSortOrder: GallerySortOrder = GallerySortOrder(rawValue: UserDefaults.standard.string(forKey: "LiteView.gridSortOrder") ?? "") ?? .nameAsc {
+    @Published var gridSortOrder: GallerySortOrder = GallerySortOrder(rawValue: UserDefaults.standard.string(forKey: "LiteView.gridSortOrder") ?? "") ?? .dateDesc {
         didSet {
             UserDefaults.standard.set(gridSortOrder.rawValue, forKey: "LiteView.gridSortOrder")
             rebuildDisplayedGridEntries()
         }
     }
-    @Published var gridLayoutDirection: GalleryLayoutDirection = GalleryLayoutDirection(rawValue: UserDefaults.standard.string(forKey: "LiteView.gridLayoutDirection") ?? "") ?? .topToBottom {
+    @Published var gridLayoutDirection: GalleryLayoutDirection = GalleryLayoutDirection(rawValue: UserDefaults.standard.string(forKey: "LiteView.gridLayoutDirection") ?? "") ?? .bottomToTop {
         didSet {
             UserDefaults.standard.set(gridLayoutDirection.rawValue, forKey: "LiteView.gridLayoutDirection")
             rebuildDisplayedGridEntries()

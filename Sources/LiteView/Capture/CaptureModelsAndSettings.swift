@@ -1788,11 +1788,11 @@ final class CapturePreferences: ObservableObject {
         showCursorInScreenshot = d.object(forKey: Keys.showCursorInScreenshot) as? Bool ?? false
         includeOwnAppInCapture = d.object(forKey: Keys.includeOwnAppInCapture) as? Bool ?? false
         playCaptureSound = d.object(forKey: Keys.playSound) as? Bool ?? true
-        delaySeconds = d.object(forKey: Keys.delaySeconds) as? Int ?? 0
+        delaySeconds = d.object(forKey: Keys.delaySeconds) as? Int ?? 3
         scrollingCaptureShowHints = d.object(forKey: Keys.scrollingCaptureShowHints) as? Bool ?? true
-        showMagnifierByDefault = d.object(forKey: Keys.showMagnifierByDefault) as? Bool ?? true
+        showMagnifierByDefault = d.object(forKey: Keys.showMagnifierByDefault) as? Bool ?? false
         reverseMagnifierZoomDirection = d.object(forKey: Keys.reverseMagnifierZoomDirection) as? Bool ?? false
-        showMagnifierColorPanel = d.object(forKey: Keys.showMagnifierColorPanel) as? Bool ?? true
+        showMagnifierColorPanel = d.object(forKey: Keys.showMagnifierColorPanel) as? Bool ?? false
         magnifierSize = MagnifierSizeOption(rawValue: d.string(forKey: Keys.magnifierSize) ?? "") ?? .defaultValue
         colorPickerFormat = ColorPickerFormat(rawValue: d.string(forKey: Keys.colorPickerFormat) ?? "") ?? .hex
         screenRulerUnit = ScreenRulerUnit(rawValue: d.string(forKey: Keys.screenRulerUnit) ?? "") ?? .points
@@ -1800,7 +1800,7 @@ final class CapturePreferences: ObservableObject {
 
         quickAccessEnabled = d.object(forKey: Keys.quickAccessEnabled) as? Bool ?? true
         quickAccessPosition = QuickAccessPosition(rawValue: d.string(forKey: Keys.quickAccessPosition) ?? "") ?? .bottomRight
-        quickAccessOverlayScale = (d.object(forKey: Keys.quickAccessOverlayScale) as? Double).map { min(max($0, 0.75), 1.35) } ?? 1.0
+        quickAccessOverlayScale = (d.object(forKey: Keys.quickAccessOverlayScale) as? Double).map { min(max($0, 0.75), 1.35) } ?? 0.9
         quickAccessAutoDismissEnabled = d.object(forKey: Keys.quickAccessAutoDismissEnabled) as? Bool ?? true
         quickAccessAutoDismissDelay = (d.object(forKey: Keys.quickAccessAutoDismissDelay) as? Double).map { min(max($0, 3.0), 30.0) } ?? 8.0
         quickAccessPauseOnHover = d.object(forKey: Keys.quickAccessPauseOnHover) as? Bool ?? true
@@ -1820,7 +1820,7 @@ final class CapturePreferences: ObservableObject {
         recordingShowCursor = d.object(forKey: Keys.recordingShowCursor) as? Bool ?? true
         recordingRememberLastArea = d.object(forKey: Keys.recordingRememberLastArea) as? Bool ?? true
         recordingShowTimeOnMenuBar = d.object(forKey: Keys.recordingShowTimeOnMenuBar) as? Bool ?? true
-        recordingHighlightClicks = d.object(forKey: Keys.recordingHighlightClicks) as? Bool ?? false
+        recordingHighlightClicks = d.object(forKey: Keys.recordingHighlightClicks) as? Bool ?? true
 
         if let data = d.data(forKey: Keys.mouseHighlightSettings),
            let decoded = try? JSONDecoder().decode(MouseHighlightSettings.self, from: data) {
@@ -1864,11 +1864,11 @@ final class CapturePreferences: ObservableObject {
         hideDesktopWidgets = d.object(forKey: Keys.hideDesktopWidgets) as? Bool ?? false
         autoDetectWindowUnderCursor = d.object(forKey: Keys.autoDetectWindowUnderCursor) as? Bool ?? true
         autoDetectElementUnderCursor = d.object(forKey: Keys.autoDetectElementUnderCursor) as? Bool ?? false
-        livePassthrough = d.object(forKey: Keys.livePassthrough) as? Bool ?? true
+        livePassthrough = d.object(forKey: Keys.livePassthrough) as? Bool ?? false
         backgroundCutoutAutoCrop = d.object(forKey: Keys.backgroundCutoutAutoCrop) as? Bool ?? true
         ocrSuccessNotification = d.object(forKey: Keys.ocrSuccessNotification) as? Bool ?? true
         ocrLinkDetection = d.object(forKey: Keys.ocrLinkDetection) as? Bool ?? true
-        organizeByMonthSubfolder = d.object(forKey: Keys.organizeByMonthSubfolder) as? Bool ?? false
+        organizeByMonthSubfolder = d.object(forKey: Keys.organizeByMonthSubfolder) as? Bool ?? true
 
         quickAccessHideWhenMainOpen = d.object(forKey: Keys.quickAccessHideWhenMainOpen) as? Bool ?? false
         quickAccessTwoFingerSwipeDismiss = d.object(forKey: Keys.quickAccessTwoFingerSwipeDismiss) as? Bool ?? true
@@ -2078,24 +2078,24 @@ final class CapturePreferences: ObservableObject {
         hideDesktopWidgets = false
         autoDetectWindowUnderCursor = true
         autoDetectElementUnderCursor = false
-        livePassthrough = true
+        livePassthrough = false
         backgroundCutoutAutoCrop = true
         ocrSuccessNotification = true
         ocrLinkDetection = true
-        organizeByMonthSubfolder = false
+        organizeByMonthSubfolder = true
         playCaptureSound = true
-        delaySeconds = 0
+        delaySeconds = 3
         scrollingCaptureShowHints = true
-        showMagnifierByDefault = true
+        showMagnifierByDefault = false
         reverseMagnifierZoomDirection = false
-        showMagnifierColorPanel = true
+        showMagnifierColorPanel = false
         magnifierSize = .medium
         colorPickerFormat = .hex
         screenRulerUnit = .points
         screenRulerEdgeTolerance = 6
         quickAccessEnabled = true
         quickAccessPosition = .bottomRight
-        quickAccessOverlayScale = 1.0
+        quickAccessOverlayScale = 0.9
         quickAccessAutoDismissEnabled = true
         quickAccessAutoDismissDelay = 8.0
         quickAccessPauseOnHover = true
@@ -2117,7 +2117,7 @@ final class CapturePreferences: ObservableObject {
         recordingHoverBarVisible = true
         recordingRememberLastArea = true
         recordingShowTimeOnMenuBar = true
-        recordingHighlightClicks = false
+        recordingHighlightClicks = true
         recordingShowKeystrokes = false
         recordingCameraOverlay = false
         recordingCameraDeviceID = "system-default"
@@ -2441,10 +2441,10 @@ enum CapturePermissionHelper {
         alert.alertStyle = .informational
         alert.messageText = "需要刷新「录屏与系统音频录制」权限"
         alert.informativeText = """
-        系统拒绝了当前 LiteView 版本的录屏访问（错误 -3801）。
+        系统拒绝了当前 Plane 版本的录屏访问（错误 -3801）。
 
-        • 若列表中还没有 LiteView：点击左下角「+」选择「应用程序/LiteView.app」并开启开关；
-        • 若列表中已显示 LiteView 为开启状态却仍弹窗：请先选中 LiteView 点「-」删除旧记录，再点「+」重新添加「应用程序/LiteView.app」即可生效。
+        • 若列表中还没有 Plane：点击左下角「+」选择「应用程序/Plane.app」并开启开关；
+        • 若列表中已显示 Plane 为开启状态却仍弹窗：请先选中 Plane 点「-」删除旧记录，再点「+」重新添加「应用程序/Plane.app」即可生效。
         """
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "在访达中定位 Plane")

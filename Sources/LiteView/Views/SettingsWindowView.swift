@@ -506,7 +506,7 @@ struct SettingsWindowView: View {
                         if nav.mediaPane == .image { ImageSettingsPage(vm: vm) } else { VideoSettingsPage(vm: vm) }
                     case .permissions: PermissionsSettingsPage()
                     case .advanced: AdvancedSettingsPage(prefs: prefs)
-                    case .about: AboutSettingsPage(prefs: prefs, version: appVersionText)
+                    case .about: AboutSettingsPage(vm: vm, prefs: prefs, version: appVersionText)
                     }
                 }
                 .padding(.horizontal, 26)
@@ -2829,6 +2829,7 @@ private enum PlaneReleaseConfig {
 }
 
 private struct AboutSettingsPage: View {
+    @ObservedObject var vm: AppViewModel
     @ObservedObject var prefs: CapturePreferences
     @ObservedObject private var nav = SettingsNavigationState.shared
     let version: String
@@ -2890,6 +2891,13 @@ private struct AboutSettingsPage: View {
                     ) {
                         Link("访问 Snapzy", destination: URL(string: "https://github.com/duongductrong/Snapzy")!)
                             .font(.system(size: 12))
+                    }
+                    settingsDivider()
+                    SettingsRow(title: "新手引导", description: "重新查看首次启动引导、系统权限状态与常用偏好向导") {
+                        Button("重新打开引导") {
+                            OnboardingWindowController.shared.present(vm: vm, isFirstLaunch: false) {}
+                        }
+                        .controlSize(.small)
                     }
                 }
             } else {

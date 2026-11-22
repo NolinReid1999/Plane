@@ -501,21 +501,49 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
     }
 
     @MainActor
-    static func restoreMainWindowFrameIfNeeded(_ window: NSWindow) {
-        guard window.frame.width < 200 || window.frame.height < 200 else { return }
+    static var shouldCenterNextAppearance: Bool = true
+
+    @MainActor
+    static func activeScreenForMainWindow(_ window: NSWindow? = nil) -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        if let underMouse = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
+            return underMouse
+        }
+        return NSScreen.main ?? window?.screen ?? NSScreen.screens.first
+    }
+
+    @MainActor
+    static func centerWindowOnActiveScreen(_ window: NSWindow) {
+        let screenFrame = activeScreenForMainWindow(window)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let preferredW: CGFloat
+        let preferredH: CGFloat
         if let saved = savedMainWindowFrame, saved.width >= 200, saved.height >= 200 {
-            window.setFrame(saved, display: true)
+            preferredW = saved.width
+            preferredH = saved.height
+        } else if window.frame.width >= 200 && window.frame.height >= 200 {
+            preferredW = window.frame.width
+            preferredH = window.frame.height
         } else {
-            let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-            let w: CGFloat = 1020
-            let h: CGFloat = 652
-            let target = NSRect(
-                x: (screenFrame.midX - w * 0.5).rounded(),
-                y: (screenFrame.midY - h * 0.5).rounded(),
-                width: w,
-                height: h
-            )
-            window.setFrame(target, display: true)
+            preferredW = 1020
+            preferredH = 652
+        }
+        let w = min(preferredW, max(480, screenFrame.width - 40))
+        let h = min(preferredH, max(360, screenFrame.height - 40))
+        let target = NSRect(
+            x: (screenFrame.midX - w * 0.5).rounded(),
+            y: (screenFrame.midY - h * 0.5).rounded(),
+            width: w,
+            height: h
+        )
+        window.setFrame(target, display: true)
+        savedMainWindowFrame = target
+    }
+
+    @MainActor
+    static func restoreMainWindowFrameIfNeeded(_ window: NSWindow, forceCenter: Bool = false) {
+        if forceCenter || shouldCenterNextAppearance || window.frame.width < 200 || window.frame.height < 200 {
+            shouldCenterNextAppearance = false
+            centerWindowOnActiveScreen(window)
         }
     }
 
@@ -545,9 +573,9 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
         window.isMovableByWindowBackground = false
         window.isMovable = true
         window.acceptsMouseMovedEvents = true
-        if window.frame.width >= 200 && window.frame.height >= 200 {
-            Self.savedMainWindowFrame = window.frame
-        }
+        // 首次创建主窗口默认居中放置于当前活动屏幕中央
+        Self.centerWindowOnActiveScreen(window)
+        Self.shouldCenterNextAppearance = false
 
         Self.hideSystemStandardTrafficLights(in: window)
 
@@ -563,7 +591,9 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
             guard win.isVisible, !(win is NSPanel) else { return false }
             let cls = win.className
             if cls.contains("MenuBarExtra") || cls.contains("StatusBar") { return false }
-            return win.canBecomeMain || win.identifier?.rawValue == "LiteViewSettingsWindow"
+            return win.canBecomeMain
+                || win.identifier?.rawValue == "LiteViewSettingsWindow"
+                || win.identifier?.rawValue == "PlaneOnboardingWindow"
         }
         if !hasOtherVisibleWindow {
             NSApp.setActivationPolicy(.accessory)
@@ -821,14 +851,8 @@ struct LiteViewApp: App {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
-    private func openOrFocusMainWindow() {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        if !vm.isMainWindowVisible {
-            vm.isMainWindowVisible = true
-        }
-        vm.restoreCurrentMediaIfNeeded()
-        if let existing = NSApp.windows.first(where: { win in
+    private func findExistingMainWindow() -> NSWindow? {
+        NSApp.windows.first(where: { win in
             win.identifier?.rawValue == "LiteViewMainWindow"
             || (
                 !(win is NSPanel)
@@ -836,15 +860,41 @@ struct LiteViewApp: App {
                 && !win.className.contains("MenuBarExtra")
                 && !win.className.contains("StatusBar")
                 && win.identifier?.rawValue != "LiteViewSettingsWindow"
+                && win.identifier?.rawValue != "PlaneOnboardingWindow"
                 && !(win.identifier?.rawValue.localizedCaseInsensitiveContains("settings") ?? false)
                 && win.title != "设置"
             )
-        }) {
-            LiquidGlassWindowConfigurator.restoreMainWindowFrameIfNeeded(existing)
+        })
+    }
+
+    private func openOrFocusMainWindow(centerOnScreen: Bool = false) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if !vm.isMainWindowVisible {
+            vm.isMainWindowVisible = true
+        }
+        vm.restoreCurrentMediaIfNeeded()
+        if let existing = findExistingMainWindow() {
+            let shouldCenter = centerOnScreen || !existing.isVisible || existing.frame.width < 200 || existing.frame.height < 200
+            LiquidGlassWindowConfigurator.restoreMainWindowFrameIfNeeded(existing, forceCenter: shouldCenter)
             existing.deminiaturize(nil)
             existing.makeKeyAndOrderFront(nil)
         } else {
+            if centerOnScreen {
+                LiquidGlassWindowConfigurator.shouldCenterNextAppearance = true
+            }
             openWindow(id: "main")
+        }
+    }
+
+    private func presentFirstLaunchOnboardingIfNeeded() {
+        guard !OnboardingWindowController.hasCompletedOnboarding,
+              !OnboardingWindowController.shared.isShowing else { return }
+        if let existing = findExistingMainWindow(), existing.isVisible {
+            existing.orderOut(nil)
+        }
+        OnboardingWindowController.shared.present(vm: vm, isFirstLaunch: true) {
+            openOrFocusMainWindow(centerOnScreen: true)
         }
     }
 
@@ -863,7 +913,8 @@ struct LiteViewApp: App {
         MenuBarController.shared.setup(
             viewModel: vm,
             openMainWindow: {
-                openOrFocusMainWindow()
+                // 从菜单栏打开主界面时始终居中于当前活动屏幕
+                openOrFocusMainWindow(centerOnScreen: true)
             },
             openSettings: {
                 openCaptureSettingsWindow()
@@ -871,20 +922,25 @@ struct LiteViewApp: App {
         )
         CaptureWorkflowCoordinator.shared.appViewModel = vm
         CaptureWorkflowCoordinator.shared.onOpenMainWindow = {
-            openOrFocusMainWindow()
+            // 截图 / 录屏 / 快览 / 钉图后打开主界面时始终居中于当前活动屏幕
+            openOrFocusMainWindow(centerOnScreen: true)
         }
         CaptureWorkflowCoordinator.shared.onOpenCaptureSettings = {
             openCaptureSettingsWindow()
         }
         appDelegate.onReopenMainWindow = {
-            openOrFocusMainWindow()
+            openOrFocusMainWindow(centerOnScreen: true)
         }
         appDelegate.onDidFinishLaunching = {
-            openOrFocusMainWindow()
+            if !OnboardingWindowController.hasCompletedOnboarding {
+                presentFirstLaunchOnboardingIfNeeded()
+            } else {
+                openOrFocusMainWindow(centerOnScreen: true)
+            }
         }
         appDelegate.onOpenURLs = { urls in
             Task { @MainActor in
-                openOrFocusMainWindow()
+                openOrFocusMainWindow(centerOnScreen: true)
                 vm.open(urls: urls)
             }
         }
@@ -903,8 +959,10 @@ struct LiteViewApp: App {
                 .onAppear {
                     vm.restoreCurrentMediaIfNeeded()
                     setupAppCallbacksIfNeeded()
+                    var openedExternalFiles = false
                     let pendingURLs = appDelegate.drainPendingOpenURLs()
                     if !pendingURLs.isEmpty {
+                        openedExternalFiles = true
                         vm.open(urls: pendingURLs)
                     } else if !appDelegate.hasProcessedLaunchArguments {
                         appDelegate.hasProcessedLaunchArguments = true
@@ -914,10 +972,17 @@ struct LiteViewApp: App {
                             return FileManager.default.fileExists(atPath: url.path) ? url : nil
                         }
                         if !fileURLs.isEmpty {
+                            openedExternalFiles = true
                             vm.open(urls: fileURLs)
                         }
                     }
                     appDelegate.hasProcessedLaunchArguments = true
+
+                    if !openedExternalFiles && !OnboardingWindowController.hasCompletedOnboarding {
+                        DispatchQueue.main.async {
+                            presentFirstLaunchOnboardingIfNeeded()
+                        }
+                    }
                 }
         }
         .windowStyle(.hiddenTitleBar)
