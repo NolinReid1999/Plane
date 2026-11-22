@@ -3,302 +3,289 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Plane — 定界 | macOS 原生一体化看图、标注、修图与截录屏工具</title>
+  <title>Plane — 定界 | macOS 原生看图、标注、修图与截录屏</title>
   <meta name="description" content="Plane（定界）是一款专为 macOS 26+ 打造的原生一体化视觉效率工具，集极速看图、20 种矢量标注、高级修图与 AI 抠图、多图拼图、截屏录屏、桌面钉图与轻量视频剪辑于一身。" />
   <meta property="og:title" content="Plane — 定界 | macOS 原生视觉效率工具" />
-  <meta property="og:description" content="零第三方依赖 · 6.8 MB 极简安装包 · 100% 本地离线 · 原生 Liquid Glass 质感。" />
+  <meta property="og:description" content="零第三方依赖 · 6.8 MB 安装包 · 100% 本地离线 · 原生 Liquid Glass 质感。" />
   <meta property="og:image" content="./assets/00_hero_banner.png" />
   <link rel="icon" type="image/png" href="./assets/app-icon.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="ambient-bg" aria-hidden="true">
-    <div class="ambient-orb orb-1"></div>
-    <div class="ambient-orb orb-2"></div>
-  </div>
 
-  <!-- Sticky Navigation -->
-  <header class="site-nav">
-    <div class="container nav-inner">
-      <a href="#" class="brand">
+  <!-- Slim Apple-style Frosted Sub-Nav (52px) -->
+  <header class="sub-nav">
+    <div class="container sub-nav-inner">
+      <a href="#" class="nav-brand">
         <img src="./assets/app-icon.png" alt="Plane 图标" />
         <span>Plane</span>
-        <span class="brand-sub">定界</span>
+        <span class="nav-brand-cn">定界</span>
       </a>
-      <nav class="nav-links" aria-label="主导航">
-        <a href="#showcase">界面预览</a>
-        <a href="#features">全部功能</a>
-        <a href="#shortcuts">快捷键</a>
-        <a href="#download">下载安装</a>
-      </nav>
-      <div class="nav-actions">
-        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色或深色主题"></button>
-        <a href="#download" class="btn btn-primary btn-sm">下载 1.0.0</a>
+      <div class="nav-right">
+        <nav class="nav-links" aria-label="页面导航">
+          <a href="#gallery">实机画廊</a>
+          <a href="#highlights">核心模块</a>
+          <a href="#capabilities">更多能力</a>
+          <a href="#specs">快捷键与规格</a>
+        </nav>
+        <a href="#download" class="pill-btn pill-primary pill-nav">下载 1.0.0</a>
       </div>
     </div>
   </header>
 
   <main>
-    <!-- Hero -->
-    <section class="hero">
+    <!-- 1. Pure White Museum Hero (#ffffff) -->
+    <section class="hero-section">
       <div class="container">
-        <div class="hero-badge">
-          <span class="hero-dot"></span>
-          <span>Plane 1.0.0 正式发布 · 原生适配 macOS 26+ Liquid Glass</span>
-        </div>
-        <h1 class="hero-title">
-          看图、标注、修图、截录屏与剪辑，<br />
-          <span class="gradient-text">一界定乾坤。</span>
-        </h1>
-        <p class="hero-desc">
-          <strong>Plane（定界）</strong> 是一款 100% 原生 Swift / AppKit / SwiftUI 打造的 macOS 视觉效率工具。
-          零第三方依赖、纯本地离线运行，关闭窗口即以极低内存静默常驻菜单栏，随时一触即达。
+        <img src="./assets/app-icon.png" alt="Plane 应用图标" class="hero-icon" />
+        <div class="hero-eyebrow">Plane — 定界 · 1.0.0</div>
+        <h1 class="hero-title">看图、标注、修图、截录屏。<br />一界定乾坤。</h1>
+        <p class="hero-lead">
+          100% 原生 Swift 与 Liquid Glass 打造的 macOS 视觉效率工具。<br />
+          零第三方依赖、纯本地离线，关闭窗口即静默常驻菜单栏。
         </p>
         <div class="hero-cta">
-          <a href="#download" data-download-link class="btn btn-primary btn-lg">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span>下载 macOS 版 (1.0.0)</span>
-          </a>
-          <a href="#showcase" class="btn btn-secondary btn-lg">浏览真实界面</a>
+          <a href="#download" data-download-link class="pill-btn pill-primary">下载 macOS 版</a>
+          <a href="#gallery" class="pill-btn pill-secondary">浏览实机界面</a>
         </div>
         <div class="hero-meta">
-          <span>macOS 26.0+</span>
-          <span>·</span>
-          <span>Apple Silicon 原生</span>
-          <span>·</span>
-          <span>安装包仅 6.8 MB</span>
-          <span>·</span>
-          <span>100% 本地离线无云端上传</span>
+          适用于 macOS 26.0 及以上 · Apple Silicon 原生 · 安装包仅 6.8 MB · 100% 本地处理
         </div>
 
-        <div class="hero-stage reveal" data-zoomable>
-          <img src="./assets/00_hero_banner.png" alt="Plane 主界面与原生菜单栏面板总览" />
-          <span class="zoom-pill">点击放大预览</span>
+        <div class="hero-artifact" data-zoomable>
+          <img src="./assets/00_hero_banner.png" alt="Plane 主看图界面与原生菜单栏面板" />
         </div>
       </div>
     </section>
 
-    <!-- Key Metrics -->
-    <section class="metrics reveal">
-      <div class="container metrics-grid">
-        <div class="metric-card">
-          <div class="metric-val">6.8 MB</div>
-          <div class="metric-label">极简压缩 DMG 安装包</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-val">0 依赖</div>
-          <div class="metric-label">纯 Apple 原生框架构建</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-val">20+</div>
-          <div class="metric-label">专业矢量与像素标注工具</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-val">100%</div>
-          <div class="metric-label">本地离线 OCR / AI 抠图</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Interactive Real Screenshots Showcase -->
-    <section id="showcase" class="section reveal">
+    <!-- 2. Obsidian Dark Interactive Product Gallery (#000000) -->
+    <section id="gallery" class="gallery-dark">
       <div class="container">
-        <div class="section-header">
-          <div class="section-kicker">实机界面预览</div>
-          <h2 class="section-title">每一处像素，都为原生效率打磨</h2>
-          <p class="section-sub">点击下方标签切换 Plane 核心工作区实机截图，点击任意图片可放大查看细节。</p>
+        <div class="section-heading reveal">
+          <h2>每一帧界面，原生而生。</h2>
+          <p>切换下方工作区，检视 Plane 1.0.0 全部真实界面截图，点击画面可放大审视细节。</p>
         </div>
 
-        <div id="showcase-tabs" class="showcase-tabs" role="tablist"></div>
+        <div id="gallery-tabs" class="gallery-tabs" role="tablist"></div>
 
-        <div class="showcase-frame">
-          <div class="showcase-visual" data-zoomable>
-            <img id="showcase-img" src="./assets/01_viewer_main.png" alt="Plane 界面预览" />
-            <span class="zoom-pill">点击全屏查看</span>
+        <div class="gallery-stage reveal">
+          <div class="gallery-media" data-zoomable>
+            <img id="gallery-img" src="./assets/01_viewer_main.png" alt="Plane 实机界面预览" />
+            <span class="zoom-hint">点击放大预览</span>
           </div>
-          <div class="showcase-copy">
-            <h3 id="showcase-title">纯粹通透的原生看图体验</h3>
-            <p id="showcase-desc"></p>
-            <ul id="showcase-bullets" class="showcase-bullets"></ul>
+          <div class="gallery-caption-bar">
+            <div>
+              <h3 id="gallery-title">界面退居幕后，让每一张照片成为主角</h3>
+              <p id="gallery-desc"></p>
+            </div>
+            <ul id="gallery-points" class="gallery-points"></ul>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Full 8-Module Bento Grid -->
-    <section id="features" class="section reveal">
+    <!-- 3. Apple 2x2 Edge-to-Edge Alternating Product Tiles -->
+    <section id="highlights" class="tiles-section">
+      <div class="tiles-grid">
+        <article class="product-tile tile-parchment reveal">
+          <div class="tile-kicker">矢量标注</div>
+          <h3>20 种工具，落笔即准。</h3>
+          <p>箭头、曲线、几何图形、自动序号、中英文真斜体与 4 种马赛克；二级浮层原地展开，裁剪光标严格限定于画面之内。</p>
+          <a href="#gallery" class="action-link">进一步了解 <span class="chevron">›</span></a>
+          <div class="tile-image" data-zoomable>
+            <img src="./assets/03_annotation_mode.png" alt="Plane 专业矢量标注模式" />
+          </div>
+        </article>
+
+        <article class="product-tile tile-dark reveal">
+          <div class="tile-kicker">高级精修</div>
+          <h3>11 项调色与本地 AI 抠图。</h3>
+          <p>交互式 RGB 曲线、色阶直方图、14 款滤镜、Vision 本地一键去背景，以及按目标文件体积精准压图导出。</p>
+          <a href="#gallery" class="action-link action-link-dark">进一步了解 <span class="chevron">›</span></a>
+          <div class="tile-image" data-zoomable>
+            <img src="./assets/04_advanced_edit.png" alt="Plane 高级修图面板" />
+          </div>
+        </article>
+
+        <article class="product-tile tile-dark reveal">
+          <div class="tile-kicker">原生菜单栏</div>
+          <h3>7 种截屏与 4K 录屏，一触即发。</h3>
+          <p>纯 AppKit 菜单栏彻底告别误触「显示桌面」；集成原地 3s/5s/10s 延时、双向长截图、OCR、7 格式取色器与边缘标尺。</p>
+          <a href="#specs" class="action-link action-link-dark">查看 12 组快捷键 <span class="chevron">›</span></a>
+          <div class="tile-image tile-image-narrow" data-zoomable>
+            <img src="./assets/05_menubar_panel.png" alt="Plane 原生菜单栏快捷面板" />
+          </div>
+        </article>
+
+        <article class="product-tile tile-parchment reveal">
+          <div class="tile-kicker">多源图库</div>
+          <h3>照片、文件夹与历史，井然有序。</h3>
+          <p>原图比例瀑布流与正方形网格无跳动切换，底部可折叠时间刻度尺快速定位，内置 3 模板智能磁吸多图拼图。</p>
+          <a href="#capabilities" class="action-link">浏览全部特性 <span class="chevron">›</span></a>
+          <div class="tile-image" data-zoomable>
+            <img src="./assets/02_gallery_grid.png" alt="Plane 图库网格与侧边栏" />
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 4. Parchment Utility Cards (#f5f5f7 + #ffffff 18px cards, zero shadows, monochrome SVG icons) -->
+    <section id="capabilities" class="utility-section">
       <div class="container">
-        <div class="section-header">
-          <div class="section-kicker">八大核心能力</div>
-          <h2 class="section-title">一款 App，打通完整视觉工作流</h2>
-          <p class="section-sub">告别桌面常驻四五个零散工具，所有看图、修图、截屏、录屏与轻量剪辑一气呵成。</p>
+        <div class="section-heading reveal">
+          <h2>更多深度能力，藏在轻盈之下。</h2>
+          <p>每一项都由 Apple 原生框架驱动，兼顾专业深度与极致克制的资源占用。</p>
         </div>
 
-        <div class="bento-grid">
-          <article class="bento-card">
-            <div class="bento-icon">🖼️</div>
-            <h3>极速看图、多源图库与视频播放</h3>
-            <p>支持 15+ 图像格式（含 HEIC / WebP / AVIF / RAW）与主流视频格式，统一管理「系统照片」「本地文件夹」与「捕获历史」，支持逐帧步进与单帧高清抓拍。</p>
-            <div class="tag-row">
-              <span class="chip">原比例瀑布流 / 方形网格</span>
-              <span class="chip">时间刻度尺</span>
-              <span class="chip">画布内 OCR</span>
-              <span class="chip">双风格胶片条</span>
+        <div class="utility-grid">
+          <article class="utility-card reveal">
+            <div class="utility-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="14" height="14" rx="2.5"/><path d="m16 10 5-3v10l-5-3"/></svg>
             </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon">✂️</div>
-            <h3>7 种全能截屏与 3 大屏幕工具</h3>
-            <p>区域、截图标注、当前窗口、窗口吸附、全屏、双向拼接滚动长截图、重复上次区域；菜单栏原地展开 3s/5s/10s 延时，内置屏幕 OCR、7 格式取色器与边缘标尺。</p>
-            <div class="tag-row">
-              <span class="chip">双向滚动长截图</span>
-              <span class="chip">原地延时 3s/5s/10s</span>
-              <span class="chip">OKLCH / SwiftUI 取色</span>
-              <span class="chip">pt / px 标尺</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon">🎥</div>
             <h3>高清录屏、GIF 与边录边画</h3>
-            <p>基于 ScreenCaptureKit 的高帧率选区/窗口/全屏录制，支持 MP4/MOV/GIF、系统声+麦克风波形、3 形状磁吸摄像头画中画、点击波纹、按键回显与实时屏幕标注。</p>
-            <div class="tag-row">
-              <span class="chip">最高 4K / 原生像素</span>
-              <span class="chip">录制栏中心锚定</span>
-              <span class="chip">像素/笔画双橡皮</span>
-              <span class="chip">整元素清除</span>
+            <p>基于 ScreenCaptureKit 的区域、窗口与全屏录制，支持 MP4/MOV 与 GIF、系统声音与麦克风实时波形、3 形状磁吸摄像头画中画、点击波纹与按键回显；录制中控制栏锚定中心零跳位，实时标注区分双模式画笔橡皮擦与整元素清除。</p>
+            <div class="spec-tags">
+              <span class="spec-tag">最高 4K / 原生像素</span>
+              <span class="spec-tag">系统声 + 麦克风</span>
+              <span class="spec-tag">像素 / 笔画橡皮擦</span>
+              <span class="spec-tag">整元素清除</span>
             </div>
           </article>
 
-          <article class="bento-card">
-            <div class="bento-icon">📌</div>
-            <h3>快览悬浮窗与后台可缩放桌面钉图</h3>
-            <p>捕获后自动弹出可拖拽外发的快览卡片（8 项动作自定义）；无边框置顶桌面钉图即便在 App 退居后台时，鼠标移至边缘依然自动切换 8 向缩放光标直接调整大小。</p>
-            <div class="tag-row">
-              <span class="chip">拖拽直发聊天/文档</span>
-              <span class="chip">后台 8 向缩放光标</span>
-              <span class="chip">半透明与滚轮缩放</span>
+          <article class="utility-card reveal">
+            <div class="utility-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+            </div>
+            <h3>快览悬浮窗与后台可缩放钉图</h3>
+            <p>捕获后在屏幕角落优雅弹出可堆叠快览卡片，支持悬停暂留、直接拖拽外发至聊天与文档，动作栏 8 项自定义；无边框桌面钉图即使在 App 退入后台后，鼠标悬停边缘依然自动切换 8 向缩放光标直接拖拽调整大小。</p>
+            <div class="spec-tags">
+              <span class="spec-tag">快览拖拽外发</span>
+              <span class="spec-tag">后台 8 向缩放光标</span>
+              <span class="spec-tag">滚轮缩放 & 半透明</span>
             </div>
           </article>
 
-          <article class="bento-card">
-            <div class="bento-icon">✏️</div>
-            <h3>20 种专业标注与多图拼图引擎</h3>
-            <p>箭头、曲线、几何图形、自动序号、中英文真斜体文字、4 种马赛克、聚光灯、3 种水印与贴图一应俱全；内置水平/竖直/智能紧凑 3 模板多图拼图与磁吸对齐线。</p>
-            <div class="tag-row">
-              <span class="chip">中英文真斜体</span>
-              <span class="chip">4 种步骤序号</span>
-              <span class="chip">4 种马赛克</span>
-              <span class="chip">智能磁吸拼图</span>
+          <article class="utility-card reveal">
+            <div class="utility-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M2 9h5M17 9h5M2 15h5M17 15h5"/></svg>
             </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon">🎨</div>
-            <h3>11 项高级调色、AI 抠图与体积压缩</h3>
-            <p>内置交互式 RGB 曲线、色阶直方图、白平衡、可选颜色等 11 项 GPU 调色与 14 款滤镜；本地 Vision AI 一键抠图自动裁切，支持按目标体积（KB/MB）精准压图导出。</p>
-            <div class="tag-row">
-              <span class="chip">RGB 曲线 & 色阶</span>
-              <span class="chip">14 款滤镜</span>
-              <span class="chip">本地 AI 一键抠图</span>
-              <span class="chip">限制目标体积导出</span>
-            </div>
-          </article>
-
-          <article class="bento-card">
-            <div class="bento-icon">🎬</div>
             <h3>内置轻量视频剪辑器与智能运镜</h3>
-            <p>针对录屏与演示视频深度优化：多片段裁剪、5 种转场、多段变速、结合鼠标轨迹的「智能跟随放大运镜」、5 种趣味变声与 5 种画布背景包装，一键导出 MP4/MOV/GIF。</p>
-            <div class="tag-row">
-              <span class="chip">鼠标轨迹智能运镜</span>
-              <span class="chip">5 种转场 & 变声</span>
-              <span class="chip">渐变/壁纸画布包装</span>
+            <p>专为录屏教程与日常短视频打造的五大工作区（剪辑 / 运镜 / 音频 / 画布 / 导出）：多片段裁剪与 5 种转场、多段变速、结合鼠标轨迹的「智能跟随放大运镜」、背景音乐与 5 种趣味变声、5 种画布背景包装导出。</p>
+            <div class="spec-tags">
+              <span class="spec-tag">鼠标轨迹智能运镜</span>
+              <span class="spec-tag">5 种转场 & 变声</span>
+              <span class="spec-tag">渐变 / 壁纸画布</span>
             </div>
           </article>
 
-          <article class="bento-card">
-            <div class="bento-icon">⚡</div>
-            <h3>原生菜单栏常驻与极致后台低内存</h3>
-            <p>纯 AppKit 菜单栏告别误触「显示桌面」；关闭主窗口自动隐藏 Dock 图标并回收原图、渲染管线与播放器内存，支持一键绑定图片/视频默认打开方式与配置备份。</p>
-            <div class="tag-row">
-              <span class="chip">关闭即退后台省内存</span>
-              <span class="chip">8 大设置搜索</span>
-              <span class="chip">一键格式默认关联</span>
+          <article class="utility-card reveal">
+            <div class="utility-icon" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            </div>
+            <h3>极低内存后台常驻与纯本地隐私</h3>
+            <p>关闭主窗口时自动切入后台 Accessory 模式隐藏 Dock 图标，并主动释放原图、渲染管线与播放器内存；OCR 识字、AI 主体抠图、GPU 调色与视频导出全部离线运行于本机，不依赖云端，不收集任何个人数据。</p>
+            <div class="spec-tags">
+              <span class="spec-tag">零第三方依赖</span>
+              <span class="spec-tag">100% 本地离线</span>
+              <span class="spec-tag">默认格式一键绑定</span>
             </div>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Shortcuts -->
-    <section id="shortcuts" class="section reveal">
+    <!-- 5. Pure White Precision Specs & Shortcuts (#ffffff) -->
+    <section id="specs" class="specs-section">
       <div class="container">
-        <div class="section-header">
-          <div class="section-kicker">全局键盘快捷键</div>
-          <h2 class="section-title">指尖一按，毫秒响应</h2>
-          <p class="section-sub">全部 12 组快捷键均支持在设置中心自由录制与冲突检测。</p>
-        </div>
-
-        <div class="shortcut-filters">
-          <button class="tab-btn active" data-shortcut-filter="all">全部 (12)</button>
-          <button class="tab-btn" data-shortcut-filter="screenshot">截屏 (7)</button>
-          <button class="tab-btn" data-shortcut-filter="recording">录屏 (2)</button>
-          <button class="tab-btn" data-shortcut-filter="tools">屏幕工具 (3)</button>
-        </div>
-
-        <div id="shortcuts-grid" class="shortcuts-grid"></div>
-      </div>
-    </section>
-
-    <!-- Download Section -->
-    <section id="download" class="section reveal">
-      <div class="container">
-        <div id="download-guide" class="download-card">
-          <img src="./assets/app-icon.png" alt="Plane App Icon" class="download-icon" />
-          <h2>立即体验 Plane — 定界 1.0.0</h2>
-          <p>原生轻盈、零第三方依赖、纯本地离线处理。适用于 macOS 26.0 及以上系统。</p>
-          <div class="hero-cta">
-            <a href="#download-guide" data-download-link class="btn btn-primary btn-lg">下载 Plane-1.0.0.dmg (6.8 MB)</a>
-            <a href="https://github.com/" data-github-link target="_blank" rel="noopener" class="btn btn-secondary btn-lg">前往 GitHub 仓库</a>
+        <div class="metrics-strip reveal">
+          <div class="metric-cell">
+            <div class="metric-num">6.8 MB</div>
+            <div class="metric-desc">压缩后 DMG 安装包体积</div>
           </div>
-          <div class="install-steps">
-            <div class="step-box">
-              <strong>1. 打开安装包</strong>
-              双击下载好的 <code>Plane-1.0.0.dmg</code>，简洁安装窗口即刻呈现。
-            </div>
-            <div class="step-box">
-              <strong>2. 拖入应用程序</strong>
-              将 <code>Plane.app</code> 沿指引箭头拖移至「应用程序（Applications）」。
-            </div>
-            <div class="step-box">
-              <strong>3. 按需授权即用</strong>
-              首次截屏/录屏时按提示在系统设置中勾选 Plane 权限即可开始使用。
-            </div>
+          <div class="metric-cell">
+            <div class="metric-num">0</div>
+            <div class="metric-desc">第三方依赖库，纯原生构建</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-num">20+</div>
+            <div class="metric-desc">专业矢量与像素标注工具</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-num">100%</div>
+            <div class="metric-desc">本地离线处理，零云端上传</div>
+          </div>
+        </div>
+
+        <div class="section-heading reveal">
+          <h2>全局快捷键，随手即用。</h2>
+          <p>全部 12 组快捷键均可在「设置 → 键盘快捷键」中自由录制与冲突检测。</p>
+        </div>
+
+        <div class="shortcut-filters reveal">
+          <button type="button" class="filter-chip active" data-shortcut-filter="all">全部 (12)</button>
+          <button type="button" class="filter-chip" data-shortcut-filter="screenshot">截屏 (7)</button>
+          <button type="button" class="filter-chip" data-shortcut-filter="recording">录屏 (2)</button>
+          <button type="button" class="filter-chip" data-shortcut-filter="tools">屏幕工具 (3)</button>
+        </div>
+
+        <div id="shortcuts-grid" class="shortcuts-grid reveal"></div>
+      </div>
+    </section>
+
+    <!-- 6. Obsidian Dark Download CTA (#161617) -->
+    <section id="download" class="download-section">
+      <div class="container reveal">
+        <img src="./assets/app-icon.png" alt="Plane 图标" class="download-icon" />
+        <h2>Plane — 定界 1.0.0</h2>
+        <p class="download-sub">适用于 macOS 26.0 及以上系统。下载即用，轻盈如初。</p>
+        <div class="hero-cta">
+          <a href="#download" data-download-link class="pill-btn pill-primary">下载 Plane-1.0.0.dmg</a>
+          <a href="https://github.com/" data-github-link target="_blank" rel="noopener" class="pill-btn pill-secondary-dark">访问 GitHub 仓库</a>
+        </div>
+
+        <div class="install-steps">
+          <div class="install-step">
+            <div class="install-step-num">步骤 01</div>
+            <strong>打开 DMG 安装映像</strong>
+            <p>双击 <code>Plane-1.0.0.dmg</code>，呈现简洁干净的安装引导窗口。</p>
+          </div>
+          <div class="install-step">
+            <div class="install-step-num">步骤 02</div>
+            <strong>拖入「应用程序」</strong>
+            <p>将 <code>Plane.app</code> 沿指引箭头拖移至 Applications 文件夹完成安装。</p>
+          </div>
+          <div class="install-step">
+            <div class="install-step-num">步骤 03</div>
+            <strong>按需授予系统权限</strong>
+            <p>首次使用截屏、录屏或系统照片浏览时，在系统设置中勾选 Plane 即可。</p>
           </div>
         </div>
       </div>
     </section>
   </main>
 
+  <!-- 7. Apple Parchment Fine-Print Footer (#f5f5f7) -->
   <footer class="site-footer">
-    <div class="container footer-inner">
-      <div>
-        <strong>Plane — 定界</strong> 1.0.0 · 开发者：<strong>NolinReid</strong> · 协助开发：<strong>Antigravity</strong>
+    <div class="container">
+      <div class="footer-notes">
+        <p>1. 系统要求：macOS 26.0 或更高版本（支持原生 Liquid Glass 材质与 Apple Silicon）。</p>
+        <p>2. 开源致谢：截图、录屏交互与偏好架构参考开源项目 Snapzy（BSD 3-Clause License, © 2026 Trong Duong Duc）；官网视觉体系参考开源项目 awesome-design-md（Apple Design System）。</p>
       </div>
-      <div class="footer-links">
-        <span>致谢开源项目：</span>
-        <a href="https://github.com/duongductrong/Snapzy" target="_blank" rel="noopener">Snapzy (BSD 3-Clause)</a>
-        <span>·</span>
-        <a href="#showcase">界面预览</a>
-        <a href="#shortcuts">快捷键</a>
-        <a href="#download">下载</a>
+      <div class="footer-bottom">
+        <div>Plane — 定界 1.0.0 · 开发者：NolinReid · 协助开发：Antigravity</div>
+        <div class="footer-links">
+          <a href="https://github.com/duongductrong/Snapzy" target="_blank" rel="noopener">Snapzy</a>
+          <a href="https://github.com/VoltAgent/awesome-design-md" target="_blank" rel="noopener">awesome-design-md</a>
+          <a href="./DESIGN.md">DESIGN.md</a>
+          <a href="#gallery">实机画廊</a>
+          <a href="#download">下载</a>
+        </div>
       </div>
     </div>
   </footer>
 
   <!-- Fullscreen Lightbox -->
-  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="图片放大预览">
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="界面大图预览">
     <button id="lightbox-close" class="lightbox-close" type="button" aria-label="关闭预览">×</button>
     <img id="lightbox-img" src="" alt="" />
   </div>
