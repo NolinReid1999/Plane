@@ -210,7 +210,7 @@ final class AppViewModel: ObservableObject {
             }
         }
     }
-    @Published var isTopBarPinned: Bool = UserDefaults.standard.object(forKey: "LiteView.isTopBarPinned") as? Bool ?? true {
+    @Published var isTopBarPinned: Bool = UserDefaults.standard.bool(forKey: "LiteView.isTopBarPinned") {
         didSet {
             UserDefaults.standard.set(isTopBarPinned, forKey: "LiteView.isTopBarPinned")
         }
