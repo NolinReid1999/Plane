@@ -71,86 +71,91 @@ struct LiteVideoEditorTimelineView: View {
     // MARK: - 顶部时间轴操作栏（剪辑快捷指令 + 缩放）
 
     private var timelineToolbar: some View {
-        HStack(spacing: 8) {
-            // 左侧：片段 & 轨道快捷操作
-            HStack(spacing: 4) {
-                toolbarActionButton(
-                    icon: "scissors",
-                    label: "分割",
-                    tint: .primary,
-                    disabled: !state.canSplitAtPlayhead,
-                    help: "在播放头位置分割视频片段 (S)"
-                ) {
-                    state.splitAtPlayhead()
-                }
+        HStack(spacing: 6) {
+            // 左侧：片段 & 轨道快捷操作（所有按钮单行固定不折行，极窄窗口时可横向滚动而不挤压变形）
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        toolbarActionButton(
+                            icon: "scissors",
+                            label: "分割",
+                            tint: .primary,
+                            disabled: !state.canSplitAtPlayhead,
+                            help: "在播放头位置分割视频片段 (S)"
+                        ) {
+                            state.splitAtPlayhead()
+                        }
 
-                toolbarActionButton(
-                    icon: "plus.rectangle.on.rectangle",
-                    label: "插入",
-                    tint: .primary,
-                    disabled: state.isGIF,
-                    help: "在当前位置插入另一段视频进行拼接"
-                ) {
-                    promptInsertVideoClip()
-                }
+                        toolbarActionButton(
+                            icon: "plus.rectangle.on.rectangle",
+                            label: "插入",
+                            tint: .primary,
+                            disabled: state.isGIF,
+                            help: "在当前位置插入另一段视频进行拼接"
+                        ) {
+                            promptInsertVideoClip()
+                        }
 
-                toolbarActionButton(
-                    icon: "trash",
-                    label: "删片段",
-                    tint: .red,
-                    disabled: !state.canDeleteSelectedClip,
-                    help: "删除选中片段并自动波纹合拢 (至少保留一段)"
-                ) {
-                    state.deleteSelectedClip()
-                }
-            }
-
-            Divider().frame(height: 16).opacity(0.35)
-
-            HStack(spacing: 4) {
-                toolbarActionButton(
-                    icon: "plus.magnifyingglass",
-                    label: "+运镜",
-                    tint: EditorTrackColors.zoomPrimary,
-                    disabled: state.isGIF,
-                    help: "在播放头添加局部放大运镜 (Z)"
-                ) {
-                    let t = CMTimeGetSeconds(state.currentTime)
-                    _ = state.addZoom(at: t)
-                    state.activeTab = .zoom
-                }
-
-                if !state.isGIF {
-                    toolbarActionButton(
-                        icon: "sparkles.rectangle.stack",
-                        label: "+转场",
-                        tint: EditorTrackColors.transitionPrimary,
-                        disabled: false,
-                        help: "在播放头添加转场效果"
-                    ) {
-                        let t = CMTimeGetSeconds(state.currentTime)
-                        let id = state.addTransition(at: t)
-                        state.selectTransition(id: id)
+                        toolbarActionButton(
+                            icon: "trash",
+                            label: "删片段",
+                            tint: .red,
+                            disabled: !state.canDeleteSelectedClip,
+                            help: "删除选中片段并自动波纹合拢 (至少保留一段)"
+                        ) {
+                            state.deleteSelectedClip()
+                        }
                     }
 
-                    toolbarActionButton(
-                        icon: "gauge.with.dots.needle.67percent",
-                        label: "+变速",
-                        tint: EditorTrackColors.speedUp,
-                        disabled: false,
-                        help: "在播放头添加快放或慢放区间"
-                    ) {
-                        let t = CMTimeGetSeconds(state.currentTime)
-                        _ = state.addSpeed(at: t, rate: 2.0)
-                        state.activeTab = .edit
+                    Divider().frame(height: 16).opacity(0.35)
+
+                    HStack(spacing: 4) {
+                        toolbarActionButton(
+                            icon: "plus.magnifyingglass",
+                            label: "+运镜",
+                            tint: EditorTrackColors.zoomPrimary,
+                            disabled: state.isGIF,
+                            help: "在播放头添加局部放大运镜 (Z)"
+                        ) {
+                            let t = CMTimeGetSeconds(state.currentTime)
+                            _ = state.addZoom(at: t)
+                            state.activeTab = .zoom
+                        }
+
+                        if !state.isGIF {
+                            toolbarActionButton(
+                                icon: "sparkles.rectangle.stack",
+                                label: "+转场",
+                                tint: EditorTrackColors.transitionPrimary,
+                                disabled: false,
+                                help: "在播放头添加转场效果"
+                            ) {
+                                let t = CMTimeGetSeconds(state.currentTime)
+                                let id = state.addTransition(at: t)
+                                state.selectTransition(id: id)
+                            }
+
+                            toolbarActionButton(
+                                icon: "gauge.with.dots.needle.67percent",
+                                label: "+变速",
+                                tint: EditorTrackColors.speedUp,
+                                disabled: false,
+                                help: "在播放头添加快放或慢放区间"
+                            ) {
+                                let t = CMTimeGetSeconds(state.currentTime)
+                                _ = state.addSpeed(at: t, rate: 2.0)
+                                state.activeTab = .edit
+                            }
+                        }
                     }
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
-
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 26)
 
             // 右侧：轨道显隐 + 时间轴缩放
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         state.isZoomTrackVisible.toggle()
@@ -247,12 +252,15 @@ struct LiteVideoEditorTimelineView: View {
                         viewport.resetZoom()
                     }
                     .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .buttonStyle(.plain)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -270,9 +278,12 @@ struct LiteVideoEditorTimelineView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                 Text(label)
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : tint)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -281,6 +292,7 @@ struct LiteVideoEditorTimelineView: View {
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
         .disabled(disabled)
         .help(help)
     }
