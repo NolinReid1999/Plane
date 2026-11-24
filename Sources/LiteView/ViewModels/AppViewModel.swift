@@ -589,6 +589,7 @@ final class AppViewModel: ObservableObject {
     @Published var watermarkSizeRatio: CGFloat = 0.036
     @Published var watermarkRotationDegrees: Double = -28.0
     @Published var watermarkOpacity: CGFloat = 0.35
+    @Published var watermarkDensity: CGFloat = 1.0
     @Published var spotlightDarkness: CGFloat = 0.58
     @Published var spotlightCornerRadiusRatio: CGFloat = 0.08
     @Published var isRemovingBackground: Bool = false
@@ -3141,7 +3142,7 @@ final class AppViewModel: ObservableObject {
         watermarkStyle = style
         if let id = selectedAnnotationID,
            var item = editState.annotations.first(where: { $0.id == id }),
-           case .watermark(let rect, let text, _, let fontName, let sizeRatio, let rot) = item.kind {
+           case .watermark(let rect, let text, _, let fontName, let sizeRatio, let rot, let density) = item.kind {
             let nextRect = style == .single
                 ? (rect.width > 0.85 ? CGRect(x: 0.34, y: 0.45, width: 0.32, height: 0.10) : rect)
                 : CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -3151,7 +3152,8 @@ final class AppViewModel: ObservableObject {
                 style: style,
                 fontName: fontName,
                 sizeRatio: sizeRatio,
-                rotationDegrees: rot
+                rotationDegrees: rot,
+                density: density
             )
             updateAnnotation(item, recordUndo: true)
         }
@@ -3161,14 +3163,15 @@ final class AppViewModel: ObservableObject {
         watermarkText = text
         if let id = selectedAnnotationID,
            var item = editState.annotations.first(where: { $0.id == id }),
-           case .watermark(let rect, _, let style, let fontName, let sizeRatio, let rot) = item.kind {
+           case .watermark(let rect, _, let style, let fontName, let sizeRatio, let rot, let density) = item.kind {
             item.kind = .watermark(
                 rect: rect,
                 text: text,
                 style: style,
                 fontName: fontName,
                 sizeRatio: sizeRatio,
-                rotationDegrees: rot
+                rotationDegrees: rot,
+                density: density
             )
             updateAnnotation(item, recordUndo: recordUndo)
         }
@@ -3179,14 +3182,15 @@ final class AppViewModel: ObservableObject {
         watermarkSizeRatio = clamped
         if let id = selectedAnnotationID,
            var item = editState.annotations.first(where: { $0.id == id }),
-           case .watermark(let rect, let text, let style, let fontName, _, let rot) = item.kind {
+           case .watermark(let rect, let text, let style, let fontName, _, let rot, let density) = item.kind {
             item.kind = .watermark(
                 rect: rect,
                 text: text,
                 style: style,
                 fontName: fontName,
                 sizeRatio: clamped,
-                rotationDegrees: rot
+                rotationDegrees: rot,
+                density: density
             )
             updateAnnotation(item, recordUndo: recordUndo)
         }
@@ -3197,14 +3201,15 @@ final class AppViewModel: ObservableObject {
         watermarkRotationDegrees = clamped
         if let id = selectedAnnotationID,
            var item = editState.annotations.first(where: { $0.id == id }),
-           case .watermark(let rect, let text, let style, let fontName, let sizeRatio, _) = item.kind {
+           case .watermark(let rect, let text, let style, let fontName, let sizeRatio, _, let density) = item.kind {
             item.kind = .watermark(
                 rect: rect,
                 text: text,
                 style: style,
                 fontName: fontName,
                 sizeRatio: sizeRatio,
-                rotationDegrees: clamped
+                rotationDegrees: clamped,
+                density: density
             )
             updateAnnotation(item, recordUndo: recordUndo)
         }
@@ -3217,6 +3222,25 @@ final class AppViewModel: ObservableObject {
            var item = editState.annotations.first(where: { $0.id == id }),
            item.watermarkAttributes != nil {
             item.opacity = clamped
+            updateAnnotation(item, recordUndo: recordUndo)
+        }
+    }
+
+    func setWatermarkDensity(_ density: CGFloat, recordUndo: Bool = false) {
+        let clamped = min(max(density, 0.4), 2.2)
+        watermarkDensity = clamped
+        if let id = selectedAnnotationID,
+           var item = editState.annotations.first(where: { $0.id == id }),
+           case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rot, _) = item.kind {
+            item.kind = .watermark(
+                rect: rect,
+                text: text,
+                style: style,
+                fontName: fontName,
+                sizeRatio: sizeRatio,
+                rotationDegrees: rot,
+                density: clamped
+            )
             updateAnnotation(item, recordUndo: recordUndo)
         }
     }
@@ -3238,7 +3262,8 @@ final class AppViewModel: ObservableObject {
                 style: watermarkStyle,
                 fontName: watermarkFontName,
                 sizeRatio: watermarkSizeRatio,
-                rotationDegrees: watermarkRotationDegrees
+                rotationDegrees: watermarkRotationDegrees,
+                density: watermarkDensity
             ),
             color: annotationColor,
             opacity: watermarkOpacity

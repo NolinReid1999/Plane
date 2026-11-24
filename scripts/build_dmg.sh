@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Plane-<version>.dmg into dist/ (or custom output directory as $2)
+# Build Plane-V<short>-build-<build>.dmg (internal) or Plane-<version>.dmg (release)
 # Usage:
-#   ./scripts/build_dmg.sh            # uses CFBundleShortVersionString in Resources/Info.plist
-#   ./scripts/build_dmg.sh 1.0.1      # bumps Resources/Info.plist to 1.0.1 and packages Plane-1.0.1.dmg
+#   ./scripts/build_dmg.sh                  # reads CFBundleShortVersionString & CFBundleVersion from Resources/Info.plist
+#   ./scripts/build_dmg.sh "" ~/Desktop     # custom output dir, using Info.plist version
+#   ./scripts/build_dmg.sh 1.0.0 ~/Desktop  # sets CFBundleShortVersionString=1.0.0 for formal release
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLIST="$ROOT/Resources/Info.plist"
 
 if [ $# -ge 1 ] && [ -n "$1" ]; then
-    VERSION="$1"
-    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
+    SHORT_VER="$1"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VER" "$PLIST"
+    DISPLAY_VER="$SHORT_VER"
+    FILE_VER="$SHORT_VER"
 else
-    VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+    SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
+    BUILD_NUM="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+    DISPLAY_VER="V${SHORT_VER} build ${BUILD_NUM}"
+    FILE_VER="V${SHORT_VER}-build-${BUILD_NUM}"
 fi
 
 OUT_DIR="${2:-$ROOT/dist}"
-OUT_DMG="$OUT_DIR/Plane-$VERSION.dmg"
-VOL_NAME="Plane $VERSION"
+OUT_DMG="$OUT_DIR/Plane-$FILE_VER.dmg"
+VOL_NAME="Plane $DISPLAY_VER"
 WORK_TMP="/tmp/Plane_dmg_work_$$"
 RW_DMG="$WORK_TMP/rw.dmg"
 FINAL_TMP_DMG="$WORK_TMP/final.dmg"
@@ -34,11 +40,11 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$WORK_TMP" "$BG_DIR" "$OUT_DIR"
 
-echo "==> [1/5] Building & signing Plane.app (v$VERSION)..."
+echo "==> [1/5] Building & signing Plane.app ($DISPLAY_VER)..."
 "$ROOT/scripts/build_app.sh" "$WORK_TMP/Plane.app"
 
 echo "==> [2/5] Rendering Retina HiDPI installer background..."
-swift "$ROOT/scripts/make_dmg_bg.swift" "$VERSION" "$BG_DIR"
+swift "$ROOT/scripts/make_dmg_bg.swift" "$DISPLAY_VER" "$BG_DIR"
 tiffutil -cathidpicheck "$BG_DIR/bg_1x.png" "$BG_DIR/bg_2x.png" -out "$BG_DIR/background.tiff"
 
 echo "==> [3/5] Creating & populating HFS+ staging DMG..."

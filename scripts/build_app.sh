@@ -32,5 +32,6 @@ rm -rf "$OUT_APP"
 ditto --noextattr --norsrc "$STAGE_APP" "$OUT_APP"
 xattr -cr "$OUT_APP" 2>/dev/null || true
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OUT_APP/Contents/Info.plist")"
-echo "Done: $OUT_APP (v$VERSION)"
+SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$OUT_APP/Contents/Info.plist")"
+BUILD_NUM="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$OUT_APP/Contents/Info.plist")"
+echo "Done: $OUT_APP (V${SHORT_VER} build ${BUILD_NUM})"

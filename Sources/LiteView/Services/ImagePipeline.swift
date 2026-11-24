@@ -2603,7 +2603,7 @@ enum AnnotationRenderer {
             }
             ctx.restoreGState()
 
-        case .watermark(let normRect, let text, let style, let fontName, let sizeRatio, let rotationDegrees):
+        case .watermark(let normRect, let text, let style, let fontName, let sizeRatio, let rotationDegrees, let density):
             let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanText.isEmpty else { break }
             let boxRect = rect(normRect)
@@ -2658,8 +2658,12 @@ enum AnnotationRenderer {
                 ctx.translateBy(x: center.x, y: center.y)
                 ctx.rotate(by: CGFloat(rotationDegrees * .pi / 180.0))
                 let diag = hypot(drawRect.width, drawRect.height) * 0.75
-                let stepX = max(textSize.width + max(42.0, baseSize * 1.4), 90.0)
-                let stepY = max(textSize.height + max(44.0, baseSize * 1.6), 72.0)
+                let clampedDensity = max(0.4, min(2.2, density))
+                let spacingScale = 1.0 / clampedDensity
+                let baseGapX = max(42.0, baseSize * 1.4) * spacingScale
+                let baseGapY = max(44.0, baseSize * 1.6) * spacingScale
+                let stepX = max(textSize.width + max(10.0, baseGapX), textSize.width + 12.0)
+                let stepY = max(textSize.height + max(10.0, baseGapY), textSize.height + 12.0)
                 var row = 0
                 var y = -diag
                 while y <= diag {
@@ -3170,7 +3174,7 @@ enum AnnotationRenderer {
         if case .spotlight(let normRect, _, _) = item.kind {
             return CGRect(x: drawRect.origin.x + normRect.origin.x * drawRect.width, y: drawRect.origin.y + normRect.origin.y * drawRect.height, width: normRect.width * drawRect.width, height: normRect.height * drawRect.height)
         }
-        if case .watermark(let normRect, _, let style, _, _, _) = item.kind {
+        if case .watermark(let normRect, _, let style, _, _, _, _) = item.kind {
             if style == .single {
                 return CGRect(x: drawRect.origin.x + normRect.origin.x * drawRect.width, y: drawRect.origin.y + normRect.origin.y * drawRect.height, width: normRect.width * drawRect.width, height: normRect.height * drawRect.height)
             }

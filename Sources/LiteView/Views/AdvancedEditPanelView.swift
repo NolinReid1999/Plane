@@ -330,6 +330,7 @@ struct AdvancedEditPanelView: View {
             let curSize = vm.selectedAnnotation?.watermarkAttributes?.sizeRatio ?? vm.watermarkSizeRatio
             let curRot = vm.selectedAnnotation?.watermarkAttributes?.rotationDegrees ?? vm.watermarkRotationDegrees
             let curOpacity = vm.selectedAnnotation?.opacity ?? vm.watermarkOpacity
+            let curDensity = vm.selectedAnnotation?.watermarkAttributes?.density ?? vm.watermarkDensity
 
             sectionCard(title: "水印设置（Snapzy 样式）") {
                 VStack(alignment: .leading, spacing: 10) {
@@ -421,6 +422,26 @@ struct AdvancedEditPanelView: View {
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .frame(width: 34, alignment: .trailing)
+                    }
+
+                    if curStyle == .tiled {
+                        markupSettingRow("密度") {
+                            Slider(
+                                value: Binding(
+                                    get: { Double(curDensity) },
+                                    set: { vm.setWatermarkDensity(CGFloat($0), recordUndo: false) }
+                                ),
+                                in: 0.4...2.2,
+                                onEditingChanged: { editing in
+                                    vm.handleContinuousEditChanged(isEditing: editing)
+                                }
+                            )
+                            .controlSize(.small)
+                            Text("\(Int(round(curDensity * 100)))%")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, alignment: .trailing)
+                        }
                     }
 
                     if vm.selectedAnnotation?.watermarkAttributes == nil {

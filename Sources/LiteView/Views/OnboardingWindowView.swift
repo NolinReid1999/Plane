@@ -217,7 +217,7 @@ private struct PlaneOnboardingRootView: View {
                     }
                     .controlSize(.large)
                 } else {
-                    Text("Plane — 定界 1.0.0")
+                    Text("Plane — 定界 \(PlaneReleaseConfig.displayVersion)")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }

@@ -1013,9 +1013,11 @@ final class SelectionOverlayView: NSView {
         }
 
         // 2. Dim overlay with punch-out cutout using 4 solid-color CALayers (0 bytes CABackingStore)
-        var cutoutRect: CGRect?
+        var highlightRect: CGRect?
+        var dimCutoutRect: CGRect?
         let autoWindowHover = !isWindowMode && autoDetectWindow && startPoint == nil
             && !isDraggingSelection && confirmedRecordingLocalRect == nil && hoveredWindow != nil
+        let areaWindowFullBright = CapturePreferences.shared.areaWindowHighlightStyle == .fullWindow
         if (isWindowMode || autoWindowHover), let win = hoveredWindow {
             let localWin = CGRect(
                 x: win.frameAppKit.minX - screenFrame.minX,
@@ -1024,20 +1026,26 @@ final class SelectionOverlayView: NSView {
                 height: win.frameAppKit.height
             ).intersection(bounds)
             if !localWin.isEmpty {
-                cutoutRect = localWin
+                highlightRect = localWin
+                if isWindowMode || areaWindowFullBright {
+                    dimCutoutRect = localWin
+                }
             }
         } else if let sel = currentSelectionLocalRect(), sel.width > 1, sel.height > 1 {
-            cutoutRect = sel.intersection(bounds)
+            let clamped = sel.intersection(bounds)
+            highlightRect = clamped
+            dimCutoutRect = clamped
         }
 
-        let dimAlpha: CGFloat = (showAreaDimOverlay || isWindowMode || cutoutRect != nil)
-            ? (showAreaDimOverlay ? 0.38 : ((isWindowMode || autoWindowHover) ? 0.24 : 0.0))
+        let needsFullWindowDimFallback = isWindowMode || (autoWindowHover && areaWindowFullBright)
+        let dimAlpha: CGFloat = (showAreaDimOverlay || needsFullWindowDimFallback || dimCutoutRect != nil)
+            ? (showAreaDimOverlay ? 0.38 : (needsFullWindowDimFallback ? 0.24 : 0.0))
             : 0.0
         let dimColor = dimAlpha > 0 ? NSColor.black.withAlphaComponent(dimAlpha).cgColor : NSColor.clear.cgColor
         for dim in [dimTopLayer, dimBottomLayer, dimLeftLayer, dimRightLayer] {
             dim.backgroundColor = dimColor
         }
-        if let cut = cutoutRect, !cut.isEmpty {
+        if let cut = dimCutoutRect, !cut.isEmpty {
             dimTopLayer.frame = CGRect(x: 0, y: cut.maxY, width: bounds.width, height: max(0, bounds.height - cut.maxY))
             dimBottomLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, cut.minY))
             dimLeftLayer.frame = CGRect(x: 0, y: cut.minY, width: max(0, cut.minX), height: cut.height)
@@ -1052,7 +1060,7 @@ final class SelectionOverlayView: NSView {
         // 3. Window highlight OR selection border + pixel size pill
         var newCaptionText = ""
         var newCaptionCenter: CGPoint = .zero
-        if (isWindowMode || autoWindowHover), let cut = cutoutRect, let win = hoveredWindow {
+        if (isWindowMode || autoWindowHover), let cut = highlightRect, let win = hoveredWindow {
             selectionBorderLayer.isHidden = false
             selectionBorderLayer.frame = cut
             selectionBorderLayer.borderColor = NSColor.controlAccentColor.cgColor
@@ -1060,7 +1068,7 @@ final class SelectionOverlayView: NSView {
             for hl in handleLayers { hl.isHidden = true }
             newCaptionText = win.displayLabel
             newCaptionCenter = CGPoint(x: cut.midX, y: max(56, cut.minY + 18))
-        } else if let sel = cutoutRect {
+        } else if let sel = highlightRect {
             selectionBorderLayer.isHidden = false
             selectionBorderLayer.frame = sel
             selectionBorderLayer.borderColor = NSColor.white.cgColor

@@ -358,6 +358,7 @@ struct MainView: View {
                         watermarkSizeRatio: vm.watermarkSizeRatio,
                         watermarkRotationDegrees: vm.watermarkRotationDegrees,
                         watermarkOpacity: vm.watermarkOpacity,
+                        watermarkDensity: vm.watermarkDensity,
                         spotlightDarkness: vm.spotlightDarkness,
                         spotlightCornerRadiusRatio: vm.spotlightCornerRadiusRatio,
                         mosaicStyle: vm.mosaicStyle,
@@ -673,44 +674,46 @@ struct MainView: View {
                         .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     Spacer(minLength: 8)
                 } else if vm.isAdvancedEditMode && !vm.isGridMode, let selected = vm.selectedAnnotation {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 0) {
                         HStack(spacing: 4) {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
                             Text("已选中画布标注")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(Color.primary)
                                 .lineLimit(1)
                         }
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
 
                         Divider()
                             .frame(height: 14)
-                            .opacity(0.35)
+                            .opacity(0.42)
 
                         Button {
                             vm.deleteAnnotation(id: selected.id)
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: "trash")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .font(.system(size: 11.5, weight: .medium))
                                 Text("删除")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
                             }
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.red.opacity(0.14)))
-                            .contentShape(Capsule())
+                            .foregroundStyle(Color.red)
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help("删除选中标注 (⌫)")
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 32)
+                    .padding(.horizontal, 6)
+                    .frame(height: 38)
+                    .blocksWindowDrag()
                     .glassEffect(.regular.interactive(), in: .capsule)
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.top, 3)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     Spacer(minLength: 8)
                 }

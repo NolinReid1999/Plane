@@ -61,6 +61,7 @@ struct InteractiveCanvasView: NSViewRepresentable {
     var watermarkSizeRatio: CGFloat = 0.036
     var watermarkRotationDegrees: Double = -28.0
     var watermarkOpacity: CGFloat = 0.35
+    var watermarkDensity: CGFloat = 1.0
     var spotlightDarkness: CGFloat = 0.58
     var spotlightCornerRadiusRatio: CGFloat = 0.08
     let mosaicStyle: MosaicStyle
@@ -165,6 +166,7 @@ struct InteractiveCanvasView: NSViewRepresentable {
         nsView.watermarkSizeRatio = watermarkSizeRatio
         nsView.watermarkRotationDegrees = watermarkRotationDegrees
         nsView.watermarkOpacity = watermarkOpacity
+        nsView.watermarkDensity = watermarkDensity
         nsView.spotlightDarkness = spotlightDarkness
         nsView.spotlightCornerRadiusRatio = spotlightCornerRadiusRatio
         nsView.mosaicStyle = mosaicStyle
@@ -333,6 +335,7 @@ final class CanvasNSView: NSView {
     var watermarkSizeRatio: CGFloat = 0.036
     var watermarkRotationDegrees: Double = -28.0
     var watermarkOpacity: CGFloat = 0.35
+    var watermarkDensity: CGFloat = 1.0
     var spotlightDarkness: CGFloat = 0.58
     var spotlightCornerRadiusRatio: CGFloat = 0.08
     var mosaicStyle: MosaicStyle = .pixellate
@@ -2461,7 +2464,8 @@ final class CanvasNSView: NSView {
                     style: watermarkStyle,
                     fontName: watermarkFontName,
                     sizeRatio: watermarkSizeRatio,
-                    rotationDegrees: watermarkRotationDegrees
+                    rotationDegrees: watermarkRotationDegrees,
+                    density: watermarkDensity
                 ),
                 color: annotationColor,
                 opacity: watermarkOpacity
@@ -2853,10 +2857,10 @@ final class CanvasNSView: NSView {
         case .star(_, let filled):
             let r = normalizedRect(from: start, to: norm, keepAspectSquare: event.modifierFlags.contains(.shift), drawRect: drawRect)
             draft.kind = .star(rect: r, filled: filled)
-        case .watermark(_, let text, let style, let fontName, let sizeRatio, let rot):
+        case .watermark(_, let text, let style, let fontName, let sizeRatio, let rot, let density):
             if style == .single {
                 let r = normalizedRect(from: start, to: norm, keepAspectSquare: false, drawRect: drawRect)
-                draft.kind = .watermark(rect: r, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot)
+                draft.kind = .watermark(rect: r, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot, density: density)
             }
         case .spotlight(_, let darkness, let cornerRadiusRatio):
             let r = normalizedRect(from: start, to: norm, keepAspectSquare: event.modifierFlags.contains(.shift), drawRect: drawRect)
@@ -2882,7 +2886,7 @@ final class CanvasNSView: NSView {
         switch item.kind {
         case .triangle(let r, _), .rectangle(let r, _), .ellipse(let r, _), .star(let r, _), .spotlight(let r, _, _), .imageOverlay(let r, _):
             return r
-        case .watermark(let r, _, let style, _, _, _):
+        case .watermark(let r, _, let style, _, _, _, _):
             return style == .single ? r : nil
         default:
             return nil
@@ -2896,8 +2900,8 @@ final class CanvasNSView: NSView {
         case .rectangle(_, let filled): copy.kind = .rectangle(rect: newRect, filled: filled)
         case .ellipse(_, let filled): copy.kind = .ellipse(rect: newRect, filled: filled)
         case .star(_, let filled): copy.kind = .star(rect: newRect, filled: filled)
-        case .watermark(_, let text, let style, let fontName, let sizeRatio, let rot):
-            copy.kind = .watermark(rect: newRect, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot)
+        case .watermark(_, let text, let style, let fontName, let sizeRatio, let rot, let density):
+            copy.kind = .watermark(rect: newRect, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot, density: density)
         case .spotlight(_, let darkness, let cornerRadiusRatio):
             copy.kind = .spotlight(rect: newRect, darkness: darkness, cornerRadiusRatio: cornerRadiusRatio)
         case .imageOverlay(_, let wrapper): copy.kind = .imageOverlay(rect: newRect, image: wrapper)
@@ -2940,7 +2944,7 @@ final class CanvasNSView: NSView {
         if var draft = activeDraftAnnotation {
             activeDraftAnnotation = nil
             // 单个水印单击直接落点生成默认尺寸框；平铺/对角线水印单击直接覆盖全图
-            if case .watermark(let r, let text, let style, let fontName, let sizeRatio, let rot) = draft.kind,
+            if case .watermark(let r, let text, let style, let fontName, let sizeRatio, let rot, let density) = draft.kind,
                style == .single,
                (r.width <= 0.015 || r.height <= 0.015),
                let start = dragStartNormalized {
@@ -2956,7 +2960,8 @@ final class CanvasNSView: NSView {
                     style: style,
                     fontName: fontName,
                     sizeRatio: sizeRatio,
-                    rotationDegrees: rot
+                    rotationDegrees: rot,
+                    density: density
                 )
             }
             if isDraftMeaningful(draft) {
@@ -3083,7 +3088,7 @@ final class CanvasNSView: NSView {
             return hypot(b.x - a.x, b.y - a.y) > 0.008
         case .triangle(let r, _), .rectangle(let r, _), .ellipse(let r, _), .star(let r, _), .spotlight(let r, _, _):
             return r.width > 0.008 && r.height > 0.008
-        case .watermark(let r, let text, let style, _, _, _):
+        case .watermark(let r, let text, let style, _, _, _, _):
             let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { return false }
             return style == .single ? (r.width > 0.008 && r.height > 0.008) : true

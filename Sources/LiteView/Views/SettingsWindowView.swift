@@ -217,6 +217,7 @@ private struct SettingsSearchEntry: Identifiable {
             c("剪贴板内容", .screenshot, "clipboard copy"),
             c("截图包含鼠标光标", .screenshot, "cursor"),
             c("窗口阴影", .screenshot, "window shadow"),
+            c("区域截图窗口高亮", .screenshot, "area window highlight full border 整窗亮起 仅亮边线 边线 自动识别"),
             c("延时截图", .screenshot, "delay timer"),
             c("滚动长截图提示", .screenshot, "scrolling"),
             c("智能抠图与自动裁切", .screenshot, "cutout autocrop"),
@@ -265,7 +266,7 @@ struct SettingsWindowView: View {
     @FocusState private var isSearchFocused: Bool
 
     private var appVersionText: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        PlaneReleaseConfig.displayVersion
     }
 
     private var searchResults: [SettingsSearchEntry] {
@@ -1063,6 +1064,20 @@ private struct CaptureSettingsPage: View {
                     ToggleCell(title: "窗口包含原生阴影", isOn: $prefs.includeWindowShadow)
                     ToggleCell(title: "实时穿透点击", info: "截图选区期间允许点击穿透到下层窗口（需辅助功能权限）", isOn: $prefs.livePassthrough)
                     ToggleCell(title: "滚动长截图提示", isOn: $prefs.scrollingCaptureShowHints)
+                }
+                settingsDivider()
+                SettingsRow(
+                    title: "区域截图窗口高亮",
+                    description: "悬停自动识别窗口时，整窗亮起或仅高亮窗口边线"
+                ) {
+                    Picker("", selection: $prefs.areaWindowHighlightStyle) {
+                        ForEach(AreaWindowHighlightStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 176)
                 }
                 settingsDivider()
                 SettingsRow(title: "全屏截图默认延时") {
@@ -2861,7 +2876,24 @@ private struct AdvancedSettingsPage: View {
 
 // MARK: - Plane Release & Official Website Configuration
 
-private enum PlaneReleaseConfig {
+enum PlaneReleaseConfig {
+    /// 内部测试版本开关：true 时显示 "V1.0 build 01" 格式；正式版改为 false 仅显示 CFBundleShortVersionString
+    static let isInternalBuild: Bool = true
+
+    static var displayVersion: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        guard isInternalBuild else { return short }
+        let rawBuild = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "01")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let paddedBuild: String = {
+            if let num = Int(rawBuild) {
+                return String(format: "%02d", num)
+            }
+            return rawBuild.isEmpty ? "01" : rawBuild
+        }()
+        return "V\(short) build \(paddedBuild)"
+    }
+
     /// 后续上线 App 官网后在此填入正式地址（例如 "https://plane.app"），软件更新页将自动展示官网链接
     static let officialWebsiteURLString: String = ""
     /// 后续接入在线版本检测接口（如 appcast.xml / latest.json）时在此填入地址

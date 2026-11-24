@@ -55,6 +55,20 @@ enum CaptureImageFormat: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum AreaWindowHighlightStyle: String, CaseIterable, Identifiable, Sendable {
+    case fullWindow
+    case borderOnly
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .fullWindow: return "整窗亮起"
+        case .borderOnly: return "仅亮边线"
+        }
+    }
+}
+
 enum RecordingContainerFormat: String, CaseIterable, Identifiable, Sendable {
     case mov
     case mp4
@@ -1133,6 +1147,7 @@ final class CapturePreferences: ObservableObject {
         // Overlay & Screen Tools
         static let freezeScreenOnArea = "LiteView.capture.freezeScreenOnArea"
         static let showSelectionAreaOverlay = "LiteView.capture.showSelectionAreaOverlay"
+        static let areaWindowHighlightStyle = "LiteView.capture.areaWindowHighlightStyle"
         static let includeWindowShadow = "LiteView.capture.includeWindowShadow"
         static let showCursorInScreenshot = "LiteView.capture.showCursorInScreenshot"
         static let includeOwnAppInCapture = "LiteView.capture.includeOwnAppInCapture"
@@ -1310,6 +1325,9 @@ final class CapturePreferences: ObservableObject {
     }
     @Published var showSelectionAreaOverlay: Bool {
         didSet { UserDefaults.standard.set(showSelectionAreaOverlay, forKey: Keys.showSelectionAreaOverlay) }
+    }
+    @Published var areaWindowHighlightStyle: AreaWindowHighlightStyle {
+        didSet { UserDefaults.standard.set(areaWindowHighlightStyle.rawValue, forKey: Keys.areaWindowHighlightStyle) }
     }
     @Published var includeWindowShadow: Bool {
         didSet { UserDefaults.standard.set(includeWindowShadow, forKey: Keys.includeWindowShadow) }
@@ -1784,6 +1802,7 @@ final class CapturePreferences: ObservableObject {
 
         freezeScreenOnArea = d.object(forKey: Keys.freezeScreenOnArea) as? Bool ?? true
         showSelectionAreaOverlay = d.object(forKey: Keys.showSelectionAreaOverlay) as? Bool ?? true
+        areaWindowHighlightStyle = AreaWindowHighlightStyle(rawValue: d.string(forKey: Keys.areaWindowHighlightStyle) ?? "") ?? .borderOnly
         includeWindowShadow = d.object(forKey: Keys.includeWindowShadow) as? Bool ?? true
         showCursorInScreenshot = d.object(forKey: Keys.showCursorInScreenshot) as? Bool ?? false
         includeOwnAppInCapture = d.object(forKey: Keys.includeOwnAppInCapture) as? Bool ?? false
@@ -2070,6 +2089,7 @@ final class CapturePreferences: ObservableObject {
         clipboardPolicy = .fileAndImage
         freezeScreenOnArea = true
         showSelectionAreaOverlay = true
+        areaWindowHighlightStyle = .borderOnly
         includeWindowShadow = true
         showCursorInScreenshot = false
         includeOwnAppInCapture = false

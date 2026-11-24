@@ -746,7 +746,8 @@ enum AnnotationKind: Equatable {
         style: WatermarkStyle,
         fontName: String,
         sizeRatio: CGFloat,
-        rotationDegrees: Double
+        rotationDegrees: Double,
+        density: CGFloat = 1.0
     )
     case spotlight(rect: CGRect, darkness: CGFloat, cornerRadiusRatio: CGFloat)
     case text(origin: CGPoint, text: String, fontName: String, fontSize: CGFloat, isBold: Bool, isItalic: Bool, spans: [TextStyleSpan] = [])
@@ -794,7 +795,7 @@ struct AnnotationItem: Identifiable, Equatable {
         switch kind {
         case .triangle, .rectangle, .ellipse, .star, .spotlight, .imageOverlay:
             return true
-        case .watermark(_, _, let style, _, _, _):
+        case .watermark(_, _, let style, _, _, _, _):
             return style == .single
         default:
             return false
@@ -806,9 +807,9 @@ struct AnnotationItem: Identifiable, Equatable {
         return false
     }
 
-    var watermarkAttributes: (rect: CGRect, text: String, style: WatermarkStyle, fontName: String, sizeRatio: CGFloat, rotationDegrees: Double)? {
-        if case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rotationDegrees) = kind {
-            return (rect, text, style, fontName, sizeRatio, rotationDegrees)
+    var watermarkAttributes: (rect: CGRect, text: String, style: WatermarkStyle, fontName: String, sizeRatio: CGFloat, rotationDegrees: Double, density: CGFloat)? {
+        if case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rotationDegrees, let density) = kind {
+            return (rect, text, style, fontName, sizeRatio, rotationDegrees, density)
         }
         return nil
     }
@@ -993,7 +994,7 @@ struct AnnotationItem: Identifiable, Equatable {
             let center = CGPoint(x: rect.midX, y: rect.midY)
             let localP = Self.unrotateNormalizedPoint(p, around: center, degrees: rotationDegrees, imageAspect: imageAspect)
             return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(localP)
-        case .watermark(let rect, _, let style, _, _, _):
+        case .watermark(let rect, _, let style, _, _, _, _):
             if style == .single {
                 let center = CGPoint(x: rect.midX, y: rect.midY)
                 let localP = Self.unrotateNormalizedPoint(p, around: center, degrees: rotationDegrees, imageAspect: imageAspect)
@@ -1068,9 +1069,9 @@ struct AnnotationItem: Identifiable, Equatable {
             copy.kind = .ellipse(rect: rect.offsetBy(dx: delta.width, dy: delta.height), filled: filled)
         case .star(let rect, let filled):
             copy.kind = .star(rect: rect.offsetBy(dx: delta.width, dy: delta.height), filled: filled)
-        case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rot):
+        case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rot, let density):
             let moved = style == .single ? rect.offsetBy(dx: delta.width, dy: delta.height) : rect
-            copy.kind = .watermark(rect: moved, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot)
+            copy.kind = .watermark(rect: moved, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot, density: density)
         case .spotlight(let rect, let darkness, let cornerRadiusRatio):
             copy.kind = .spotlight(rect: rect.offsetBy(dx: delta.width, dy: delta.height), darkness: darkness, cornerRadiusRatio: cornerRadiusRatio)
         case .text(let origin, let text, let fontName, let fontSize, let isBold, let isItalic, let spans):
@@ -1135,9 +1136,9 @@ struct AnnotationItem: Identifiable, Equatable {
             copy.kind = .ellipse(rect: Self.transformRect(rect, transform), filled: filled)
         case .star(let rect, let filled):
             copy.kind = .star(rect: Self.transformRect(rect, transform), filled: filled)
-        case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rot):
+        case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rot, let density):
             let nextRect = style == .single ? Self.transformRect(rect, transform) : rect
-            copy.kind = .watermark(rect: nextRect, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot)
+            copy.kind = .watermark(rect: nextRect, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot, density: density)
         case .spotlight(let rect, let darkness, let cornerRadiusRatio):
             copy.kind = .spotlight(rect: Self.transformRect(rect, transform), darkness: darkness, cornerRadiusRatio: cornerRadiusRatio)
         case .text(let origin, let text, let fontName, let fontSize, let isBold, let isItalic, let spans):
@@ -1203,7 +1204,7 @@ struct AnnotationItem: Identifiable, Equatable {
                 width: max(0.001, maxX - minX),
                 height: max(0.001, maxY - minY)
             )
-        case .triangle(let rect, _), .rectangle(let rect, _), .ellipse(let rect, _), .star(let rect, _), .spotlight(let rect, _, _), .watermark(let rect, _, _, _, _, _), .imageOverlay(let rect, _):
+        case .triangle(let rect, _), .rectangle(let rect, _), .ellipse(let rect, _), .star(let rect, _), .spotlight(let rect, _, _), .watermark(let rect, _, _, _, _, _, _), .imageOverlay(let rect, _):
             return rect
         case .text(let origin, let text, _, let fontSize, _, _, _):
             let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
