@@ -4,315 +4,202 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>隐私政策 · Plane — 定界</title>
-  <meta name="description" content="Plane（定界）隐私政策：100% 本地优先、零账号、零遥测、零云端上传，全部系统权限用途透明说明。" />
+  <meta name="description" content="Plane（定界）隐私政策：本地优先、零账号、零数据收集。" />
   <link rel="icon" type="image/png" href="./assets/app-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root,
+    [data-theme="light"] {
+      --bg: #f2f1ee;
+      --ink: #101014;
+      --ink-strong: #000000;
+      --muted: rgba(16, 16, 20, 0.68);
+      --faint: rgba(16, 16, 20, 0.45);
+      --line: rgba(16, 16, 20, 0.14);
+      --accent: #1659c4;
+    }
+
+    [data-theme="dark"] {
+      --bg: #111215;
+      --ink: #ecebe7;
+      --ink-strong: #ffffff;
+      --muted: rgba(236, 235, 231, 0.70);
+      --faint: rgba(236, 235, 231, 0.44);
+      --line: rgba(236, 235, 231, 0.14);
+      --accent: #64a5ff;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      font-size: 15px;
+      line-height: 1.82;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .doc {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 64px 24px 88px;
+    }
+
+    .back-link {
+      display: inline-block;
+      font-family: "JetBrains Mono", "Noto Sans SC", monospace;
+      font-size: 12px;
+      color: var(--faint);
+      text-decoration: none;
+      margin-bottom: 36px;
+    }
+
+    .back-link:hover { color: var(--ink-strong); }
+
+    h1 {
+      font-size: 30px;
+      font-weight: 700;
+      color: var(--ink-strong);
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      margin-bottom: 10px;
+    }
+
+    .meta {
+      font-family: "JetBrains Mono", "Noto Sans SC", monospace;
+      font-size: 12px;
+      color: var(--faint);
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 32px;
+    }
+
+    .lead {
+      font-size: 15.5px;
+      color: var(--ink);
+      margin-bottom: 32px;
+    }
+
+    section {
+      margin-bottom: 32px;
+    }
+
+    h2 {
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--ink-strong);
+      margin-bottom: 10px;
+    }
+
+    p {
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+
+    ul {
+      margin: 8px 0 12px 20px;
+      color: var(--muted);
+    }
+
+    li {
+      margin-bottom: 8px;
+    }
+
+    strong {
+      color: var(--ink-strong);
+      font-weight: 600;
+    }
+
+    a.link {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    footer {
+      margin-top: 48px;
+      padding-top: 20px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-family: "JetBrains Mono", "Noto Sans SC", monospace;
+      font-size: 12px;
+      color: var(--faint);
+    }
+
+    footer a {
+      color: var(--faint);
+      text-decoration: none;
+    }
+
+    footer a:hover { color: var(--ink-strong); }
+  </style>
 </head>
 <body>
+  <article class="doc">
+    <a href="./index.html" class="back-link">← 返回 Plane — 定界</a>
 
-  <!-- Right-edge Vertical Drafting Ruler -->
-  <aside class="draft-ruler" aria-label="页面进度标尺">
-    <div class="ruler-track">
-      <div class="ruler-ticks" aria-hidden="true"></div>
-      <div class="ruler-needle" id="rulerNeedle">
-        <span class="ruler-pct" id="rulerPct">000%</span>
-      </div>
-    </div>
-    <nav class="ruler-anchors" aria-label="章节跳转">
-      <a href="#summary" class="ruler-link is-active" data-section="summary">01 概述</a>
-      <a href="#local-data" class="ruler-link" data-section="local-data">02 数据</a>
-      <a href="#permissions" class="ruler-link" data-section="permissions">03 权限</a>
-      <a href="#network" class="ruler-link" data-section="network">04 说明</a>
-    </nav>
-  </aside>
+    <h1>Plane — 定界 隐私政策</h1>
+    <p class="meta">生效日期：2026 年 12 月 11 日 · 适用平台：macOS / Windows</p>
 
-  <main class="shell">
+    <p class="lead">
+      Plane（定界）是一款完全本地运行的桌面软件。我们不要求您注册账号，不收集任何个人身份信息，也不向外部服务器上传您的图片、截图、录屏或文字内容。
+    </p>
 
-    <!-- ============================================================
-         SECTION 01 — PRIVACY POLICY OVERVIEW
-         ============================================================ -->
-    <section id="summary" class="page">
-      <div class="hud-bar">
-        <span class="hud-label">01 / PRIVACY POLICY · 隐私政策</span>
-        <span class="hud-label hud-muted">PLANE · 定界 · EFFECTIVE 2026-12-11</span>
-      </div>
-
-      <div class="hero-stage privacy-hero-stage">
-        <span class="tick tick-tl" aria-hidden="true"></span>
-        <span class="tick tick-tr" aria-hidden="true"></span>
-        <span class="tick tick-bl" aria-hidden="true"></span>
-        <span class="tick tick-br" aria-hidden="true"></span>
-
-        <div class="hero-core">
-          <div class="hero-icon-wrap privacy-icon-wrap">
-            <img src="./assets/app-icon.png" alt="Plane 应用图标" class="hero-icon privacy-icon" width="76" height="76" />
-          </div>
-
-          <p class="hero-eyebrow hud-label">LOCAL-FIRST · ZERO TELEMETRY · ZERO ACCOUNT</p>
-
-          <h1 class="hero-title privacy-title">
-            <span class="title-en">Plane</span><span class="title-sep" aria-hidden="true">·</span><span class="title-zh">隐私政策</span>
-          </h1>
-
-          <p class="hero-desc">
-            Plane（定界）坚持彻底的本地优先原则：您的每一张图片、截图、录屏、标注与文字识别结果，均只在您自己的设备上处理与保存，绝不上传至任何云端服务器。
-          </p>
-
-          <div class="hero-actions">
-            <a href="./index.html" class="btn btn-primary">
-              <span>← 返回 Plane 首页</span>
-            </a>
-            <a href="#permissions" class="btn btn-outline">
-              <span>查看权限用途明细</span>
-            </a>
-            <button type="button" class="btn btn-outline btn-icon-only" id="themeToggleTop" title="切换浅色纸面 / 深色蓝图主题" aria-label="切换明暗主题">
-              <svg class="icon-moon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-              <svg class="icon-sun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="spec-strip">
-        <div class="spec-cell">
-          <span class="spec-key hud-label">DATA COLLECTION</span>
-          <span class="spec-val">零个人数据收集 · 无需账号</span>
-        </div>
-        <div class="spec-cell">
-          <span class="spec-key hud-label">PROCESSING</span>
-          <span class="spec-val">看图 / OCR / 抠图 / 剪辑全程离线</span>
-        </div>
-        <div class="spec-cell">
-          <span class="spec-key hud-label">STORAGE</span>
-          <span class="spec-val">全部文件严格保存在本地目录</span>
-        </div>
-        <div class="spec-cell">
-          <span class="spec-key hud-label">EFFECTIVE DATE</span>
-          <span class="spec-val mono-val">2026-12-11 · V1.0</span>
-        </div>
-      </div>
+    <section>
+      <h2>1. 我们收集的信息</h2>
+      <p><strong>不收集任何个人数据。</strong>Plane 未集成任何第三方统计分析、广告或崩溃遥测 SDK，不会收集您的设备标识符、IP 地址、文件列表或使用记录。</p>
+      <p>您的偏好设置、快捷键配置、收藏列表与捕获历史索引均仅保存在您本机操作系统的本地应用配置目录中，卸载软件或重置配置后即可清除。</p>
     </section>
 
-    <!-- ============================================================
-         SECTION 02 — CORE DATA & LOCAL PROCESSING GUARANTEES
-         ============================================================ -->
-    <section id="local-data" class="page">
-      <div class="hud-bar">
-        <span class="hud-label">02 / 核心数据声明</span>
-        <span class="hud-label hud-muted">ZERO COLLECTION · ON-DEVICE ONLY</span>
-      </div>
-
-      <div class="section-intro">
-        <h2 class="section-title">我们不收集您的任何<span class="accent-ink">个人数据</span>。</h2>
-        <p class="section-sub">以下四项承诺适用于 Plane — 定界的 macOS 与 Windows 11 全部原生客户端版本。</p>
-      </div>
-
-      <div class="clause-grid">
-        <article class="clause-cell">
-          <div class="clause-head">
-            <span class="clause-badge">01</span>
-            <span class="hud-label hud-faint">NO TRACKING</span>
-          </div>
-          <h3 class="clause-title">零账号、零统计、零广告 SDK</h3>
-          <p class="clause-desc">
-            Plane 不要求您注册或登录任何账号，未集成 Google Analytics、Firebase、友盟或任何第三方行为统计、广告归因与崩溃遥测 SDK，不会收集您的设备指纹、IP 地址或使用习惯。
-          </p>
-        </article>
-
-        <article class="clause-cell">
-          <div class="clause-head">
-            <span class="clause-badge">02</span>
-            <span class="hud-label hud-faint">ON-DEVICE AI &amp; OCR</span>
-          </div>
-          <h3 class="clause-title">OCR 识字与智能抠图 100% 本地完成</h3>
-          <p class="clause-desc">
-            实况文本 OCR（基于 Apple Vision / Windows.Media.Ocr）、AI 一键移除背景、图像 11 项非破坏性调色、滚动长截图拼接及视频运镜渲染均完全在您本机 CPU/GPU 离线运行，图像像素绝不离开您的设备。
-          </p>
-        </article>
-
-        <article class="clause-cell">
-          <div class="clause-head">
-            <span class="clause-badge">03</span>
-            <span class="hud-label hud-faint">LOCAL PREFERENCES</span>
-          </div>
-          <h3 class="clause-title">偏好设置与历史索引仅存本机</h3>
-          <p class="clause-desc">
-            您的快捷键、界面外观、收藏列表及捕获历史记录仅保存在操作系统标准的本地配置位置（macOS 的 <code>UserDefaults</code> 或 Windows 本地应用配置目录）。您可随时在「设置 → 高级」导出备份或一键恢复默认。
-          </p>
-        </article>
-
-        <article class="clause-cell">
-          <div class="clause-head">
-            <span class="clause-badge">04</span>
-            <span class="hud-label hud-faint">FILE OWNERSHIP</span>
-          </div>
-          <h3 class="clause-title">您的文件完全由您掌控</h3>
-          <p class="clause-desc">
-            所有截屏、录屏及编辑导出的图片与视频均仅写入您自行指定的本地导出文件夹（默认按月份子目录归档）。您在 Plane 内删除的文件会安全移入系统废纸篓 / 回收站，随时可原路还原。
-          </p>
-        </article>
-      </div>
+    <section>
+      <h2>2. 本地处理与文件存储</h2>
+      <p>Plane 的所有功能——包括看图解码、矢量标注、调色滤镜、实况文本 OCR、AI 智能抠图、滚动长截图拼接及视频运镜导出——均 100% 在您的本地设备上离线完成。</p>
+      <p>所有截屏、录屏及编辑导出文件仅保存至您自行指定的本地目录。在软件中删除文件时，文件会移入系统废纸篓或回收站，完全由您掌控。</p>
     </section>
 
-    <!-- ============================================================
-         SECTION 03 — SYSTEM PERMISSIONS TRANSPARENCY MATRIX
-         ============================================================ -->
-    <section id="permissions" class="page">
-      <div class="hud-bar">
-        <span class="hud-label">03 / 系统权限用途明细</span>
-        <span class="hud-label hud-muted">EXACT PERMISSION SCOPE · ON-DEMAND ONLY</span>
-      </div>
-
-      <div class="section-intro">
-        <h2 class="section-title">每一项系统权限，都<span class="accent-ink">按需触发、透明可控</span>。</h2>
-        <p class="section-sub">您可以按实际需要单独授权，并随时在 macOS「系统设置 → 隐私与安全性」或 Windows「设置 → 隐私和安全性」中撤销。</p>
-      </div>
-
-      <div class="perm-grid">
-        <article class="perm-cell">
-          <div class="perm-top">
-            <span class="hud-label perm-num">PERM 01</span>
-            <span class="tag tag-required">截录屏核心</span>
-          </div>
-          <h3 class="perm-title">屏幕录制与系统音频</h3>
-          <p class="perm-desc">
-            仅在您主动触发区域/窗口/全屏截屏、双向长截图、屏幕取色/标尺或高清录屏时，通过系统原生接口读取画面与系统音频。未启动截屏或录屏时绝不在后台静默捕获任何屏幕内容。
-          </p>
-        </article>
-
-        <article class="perm-cell">
-          <div class="perm-top">
-            <span class="hud-label perm-num">PERM 02</span>
-            <span class="tag">按需可选</span>
-          </div>
-          <h3 class="perm-title">系统照片图库与本地文件夹</h3>
-          <p class="perm-desc">
-            仅用于在 Plane 侧边栏与瀑布流网格中直接浏览、检索、收藏及编辑您本机图库或您手动添加的本地目录内容；不会将您的相册元数据或照片发送至任何外部地址。
-          </p>
-        </article>
-
-        <article class="perm-cell">
-          <div class="perm-top">
-            <span class="hud-label perm-num">PERM 03</span>
-            <span class="tag">默认关闭</span>
-          </div>
-          <h3 class="perm-title">麦克风</h3>
-          <p class="perm-desc">
-            仅在您明确开启「录制麦克风」选项并开始屏幕录制时采集本地语音旁白及实时音频波形。平时保持关闭，不监听环境声音。
-          </p>
-        </article>
-
-        <article class="perm-cell">
-          <div class="perm-top">
-            <span class="hud-label perm-num">PERM 04</span>
-            <span class="tag">默认关闭</span>
-          </div>
-          <h3 class="perm-title">摄像头</h3>
-          <p class="perm-desc">
-            仅在您明确开启「摄像头画中画」选项并进入录屏时调用您选择的本地摄像头渲染画中画浮窗。所有画面仅实时合成进您本机导出的录屏视频中。
-          </p>
-        </article>
-
-        <article class="perm-cell">
-          <div class="perm-top">
-            <span class="hud-label perm-num">PERM 05</span>
-            <span class="tag">按需可选</span>
-          </div>
-          <h3 class="perm-title">辅助功能与输入监控</h3>
-          <p class="perm-desc">
-            仅用于全局快捷键触发、窗口边缘识别、滚动长截图滚轮监测及您手动开启的「录屏按键回显 HUD」（默认关闭）。<strong>Plane 绝不记录、保存或上传任何按键日志或密码输入。</strong>
-          </p>
-        </article>
-
-        <article class="perm-cell">
-          <div class="perm-top">
-            <span class="hud-label perm-num">PERM 06</span>
-            <span class="tag">仅操作触发</span>
-          </div>
-          <h3 class="perm-title">系统剪贴板</h3>
-          <p class="perm-desc">
-            仅在您点击「复制」、开启「截图自动复制到剪贴板」、点击「OCR 识字复制」或执行「屏幕取色复制」时写入对应内容，不会在后台轮询或读取您的历史剪贴板隐私。
-          </p>
-        </article>
-      </div>
+    <section>
+      <h2>3. 系统权限说明</h2>
+      <p>为实现对应桌面功能，Plane 可能会向操作系统申请以下权限，所有权限均仅在您主动使用对应功能时于本地生效，您可随时在系统设置中关闭：</p>
+      <ul>
+        <li><strong>屏幕录制与系统音频</strong>：仅在您主动执行截屏、滚动长截图、取色标尺或录屏时读取屏幕画面与系统音频，绝不在后台静默捕获。</li>
+        <li><strong>照片图库与本地文件夹</strong>：仅用于在软件内浏览和编辑您本机相册或手动添加的本地目录。</li>
+        <li><strong>麦克风（默认关闭）</strong>：仅在您主动开启「录制麦克风」并开始录屏时采集语音旁白。</li>
+        <li><strong>摄像头（默认关闭）</strong>：仅在您主动开启「摄像头画中画」并开始录屏时叠加人像画面。</li>
+        <li><strong>辅助功能与输入监控（按需可选）</strong>：仅用于全局快捷键、窗口边界识别、长截图滚轮监测及手动开启的录屏按键显示。Plane 绝不记录、存储或传输您的密码及键盘输入内容。</li>
+        <li><strong>剪贴板</strong>：仅在您主动复制图片、文字、色值或开启自动复制截图时写入剪贴板，不后台读取历史剪贴板内容。</li>
+      </ul>
     </section>
 
-    <!-- ============================================================
-         SECTION 04 — NETWORK, UPDATES, CREDITS & CONTACT
-         ============================================================ -->
-    <section id="network" class="page page-footer">
-      <div class="hud-bar">
-        <span class="hud-label">04 / 网络、更新与联系</span>
-        <span class="hud-label hud-muted">NETWORK · UPDATES · CONTACT</span>
-      </div>
-
-      <div class="footer-grid">
-        <div class="footer-cell">
-          <span class="hud-label cell-kicker">01 / NETWORK REQUESTS</span>
-          <h3 class="footer-heading">网络连接说明</h3>
-          <p class="footer-text">
-            Plane 的所有看图、截屏、录屏、标注、精修与剪辑能力均可在完全断网环境下正常使用。
-          </p>
-          <p class="footer-text">
-            仅当您主动点击「检查更新」（或开启自动检测更新并已配置更新源）以及点击本页或「关于」中的外部链接时，应用才会发起只读网络请求用于拉取公开版本清单，请求中不包含任何个人身份或设备唯一标识信息。
-          </p>
-        </div>
-
-        <div class="footer-cell">
-          <span class="hud-label cell-kicker">02 / OPEN SOURCE &amp; COMPLIANCE</span>
-          <h3 class="footer-heading">开源致谢与第三方</h3>
-          <p class="footer-text">
-            Plane 不向任何第三方出售、共享或转让用户数据。截屏、录屏交互流程与偏好架构参考并致谢开源项目
-            <a href="https://github.com/duongductrong/Snapzy" target="_blank" rel="noopener noreferrer" class="inline-link">Snapzy ↗</a>
-            （BSD 3-Clause License, © 2026 Trong Duong Duc）。
-          </p>
-          <p class="footer-text">
-            其余模块均基于 Apple / Microsoft 系统原生框架独立实现，无任何隐蔽闭源数据组件。
-          </p>
-        </div>
-
-        <div class="footer-cell">
-          <span class="hud-label cell-kicker">03 / CHANGES &amp; CONTACT</span>
-          <h3 class="footer-heading">政策变更与联系</h3>
-          <p class="footer-text">
-            若未来版本新增系统权限或任何可选云端能力，我们将在本隐私政策页面与版本更新日志中显著说明，并默认保持关闭直至您明确授权。
-          </p>
-          <dl class="about-list">
-            <div class="about-row">
-              <dt class="hud-label">PRODUCT</dt>
-              <dd>Plane — 定界</dd>
-            </div>
-            <div class="about-row">
-              <dt class="hud-label">DEVELOPER</dt>
-              <dd>NolinReid</dd>
-            </div>
-            <div class="about-row">
-              <dt class="hud-label">LAST UPDATED</dt>
-              <dd class="mono-val">2026-12-11</dd>
-            </div>
-          </dl>
-        </div>
-      </div>
-
-      <footer class="bottom-bar">
-        <div class="bottom-brand">
-          <a href="./index.html" class="bottom-home-link">
-            <img src="./assets/app-icon.png" alt="" width="20" height="20" class="bottom-icon" />
-            <span class="hud-label">← 返回 PLANE · 定界首页</span>
-          </a>
-        </div>
-        <div class="bottom-right">
-          <span class="hud-label hud-faint">© 2026 PLANE · LOCAL-FIRST PRIVACY</span>
-          <button type="button" class="theme-chip hud-label" id="themeToggleBottom">切换深色蓝图</button>
-        </div>
-      </footer>
+    <section>
+      <h2>4. 网络连接与开源致谢</h2>
+      <p>Plane 全部核心功能无需联网即可使用。仅当您主动点击「检查更新」或打开外部链接时，软件才会发起最基本的只读网络请求，不附带任何个人或设备追踪信息。</p>
+      <p>部分截屏录屏交互与偏好架构参考并致谢开源项目 <a class="link" href="https://github.com/duongductrong/Snapzy" target="_blank" rel="noopener noreferrer">Snapzy</a>（BSD 3-Clause License, © 2026 Trong Duong Duc）。</p>
     </section>
 
-  </main>
+    <section>
+      <h2>5. 隐私政策的更新与联系</h2>
+      <p>如果未来版本新增任何系统权限或联网能力，我们将在本页面及版本更新说明中如实告知。如对本隐私政策有任何疑问，可通过 Plane 项目主页联系开发者 <strong>NolinReid</strong>。</p>
+    </section>
 
-  <script src="./app.js"></script>
+    <footer>
+      <span>© 2026 Plane — 定界</span>
+      <a href="./index.html">返回首页</a>
+    </footer>
+  </article>
+
+  <script>
+    try {
+      const saved = localStorage.getItem("plane-web-theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+      }
+    } catch (_) {}
+  </script>
 </body>
 </html>
