@@ -64,8 +64,8 @@
   const rulerNeedle = document.getElementById("rulerNeedle");
   const rulerPct = document.getElementById("rulerPct");
   const rulerLinks = Array.from(document.querySelectorAll(".ruler-link"));
-  const sections = ["overview", "features", "interface", "credits"]
-    .map((id) => document.getElementById(id))
+  const sections = rulerLinks
+    .map((link) => document.getElementById(link.dataset.section || ""))
     .filter(Boolean);
 
   function updateRuler() {
