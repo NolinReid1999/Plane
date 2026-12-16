@@ -508,6 +508,63 @@ button {
   color: var(--app);
 }
 
+/* Full-width Featured Workbench Card (05 / Advanced PDF Studio) */
+.craft-card-wide {
+  grid-column: 1 / -1;
+}
+
+.craft-card-wide .card-split {
+  display: grid;
+  grid-template-columns: 1.32fr 1fr;
+  gap: 1px;
+  background: var(--line);
+  flex: 1;
+}
+
+.craft-card-wide .card-media {
+  border-bottom: none;
+  height: 100%;
+}
+
+.craft-card-wide .card-body {
+  background: var(--bg-raised);
+  padding: 28px 30px 30px;
+  justify-content: center;
+  transition: background-color 0.2s ease;
+}
+
+.craft-card-wide:hover .card-body {
+  background: var(--bg);
+}
+
+.card-spec-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px 16px;
+  margin: 0 0 22px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.card-spec-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.card-spec-item strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.card-spec-item span {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
 /* ==========================================================================
    PAGE 03 — INTERFACE SHOWCASE & PRINCIPLES
    ========================================================================== */
@@ -987,6 +1044,8 @@ button {
 @media (max-width: 980px) {
   .spec-strip { grid-template-columns: repeat(2, 1fr); }
   .lineup-grid { grid-template-columns: 1fr; }
+  .craft-card-wide .card-split { grid-template-columns: 1fr; }
+  .craft-card-wide .card-media { border-bottom: 1px solid var(--line); }
   .showcase-grid { grid-template-columns: 1fr; }
   .principles-grid { grid-template-columns: 1fr; }
   .footer-grid { grid-template-columns: 1fr; }
