@@ -334,16 +334,22 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     @Published var eraserMode: EraserMode = .stroke
     @Published var eraserWidthRatio: CGFloat = 0.03
     @Published var textFontName: String = "PingFang SC"
-    @Published var textFontSizeRatio: CGFloat = 0.034
+    /// 与高级编辑完全一致的字号点值（默认 28pt，配合 AnnotationRenderer.resolvedTextFont 保持预览与提交 100% 一致）
+    @Published var textFontSize: CGFloat = 28.0
     @Published var textIsBold: Bool = false
     @Published var textIsItalic: Bool = false
-    @Published var textHasBackground: Bool = false
-    @Published var stepNumberStyle: StepNumberStyle = .filledCircle
+    @Published var stepNumberStyle: StepNumberStyle = .outlinedCircle
+    @Published var stepNumberFontName: String = "PingFang SC"
+    @Published var stepNumberSizeRatio: CGFloat = 0.028
     @Published var nextStepNumber: Int = 1
+    @Published var pendingManualStepNumber: Int? = nil
 
-    /// 内联文本标注编辑态（点击画布添加文字）
-    @Published var pendingTextAnnotationOrigin: CGPoint? = nil
-    @Published var pendingTextDraft: String = ""
+    /// 内联富文本标注编辑态（与高级编辑 InlineAnnotationTextEditor & RichSyncTextEditor 完全一致）
+    @Published var editingTextNormalizedOrigin: CGPoint? = nil
+    @Published var editingTextExistingID: UUID? = nil
+    @Published var editingTextContent: String = ""
+    @Published var editingTextSpans: [TextStyleSpan] = []
+    @Published var activeTextSelectionRange: NSRange = NSRange(location: 0, length: 0)
 
     /// 裁剪状态（作用于选中图片）
     @Published var draftCropRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -367,9 +373,14 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     @Published var selectedLevelsChannel: AdjustChannel = .rgb
     @Published var selectedSelectiveColorTarget: SelectiveColorTarget = .red
 
-    /// 来源文件夹信息（供本 App 内「插图」默认多选当前文件夹图片 & 一键保存 PDF）
+    /// 来源文件夹与本 App 全部侧栏固定文件夹信息（供「插入图片」多文件夹选择器实时浏览）
     let currentFolderURL: URL?
     let folderImageEntries: [PhotoEntry]
+    let pinnedFolderURLs: [URL]
+    let favoriteImageURLs: [URL]
+    let captureHistoryRootURL: URL
+    let captureHistorySubfolders: [URL]
+    let isPhotosSidebarVisible: Bool
     @Published var suggestedDocumentName: String = "Plane-文档"
     @Published var lastSavedPDFURL: URL? = nil
     @Published var statusToast: String? = nil
@@ -405,6 +416,11 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         sourceURL: URL?,
         currentFolderURL: URL?,
         folderImageEntries: [PhotoEntry],
+        pinnedFolderURLs: [URL] = [],
+        favoriteImageURLs: [URL] = [],
+        captureHistoryRootURL: URL? = nil,
+        captureHistorySubfolders: [URL] = [],
+        isPhotosSidebarVisible: Bool = true,
         initialEditState: ImageEditState = ImageEditState(),
         defaultPreset: PDFPageSizePreset = .a4
     ) {
@@ -412,6 +428,11 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         self.suggestedDocumentName = baseName.isEmpty ? "Plane-文档" : baseName
         self.currentFolderURL = currentFolderURL ?? sourceURL?.deletingLastPathComponent()
         self.folderImageEntries = folderImageEntries.filter { $0.mediaKind == .image && $0.url != nil }
+        self.pinnedFolderURLs = pinnedFolderURLs
+        self.favoriteImageURLs = favoriteImageURLs
+        self.captureHistoryRootURL = captureHistoryRootURL ?? CapturePreferences.shared.saveDirectoryURL(for: .screenshot)
+        self.captureHistorySubfolders = captureHistorySubfolders
+        self.isPhotosSidebarVisible = isPhotosSidebarVisible
 
         let pageID = UUID()
         var page = PDFStudioPage(
@@ -437,7 +458,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
         self.pages = [page]
         self.selectedPageID = pageID
-        self.selectedImageID = item.id
+        self.selectedImageID = nil
 
         syncDraftCropToSelectedImage()
         refreshSelectedImageEditorAssets()
@@ -681,14 +702,14 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func placeStepNumberAnnotation(at normPoint: CGPoint) {
-        let num = nextStepNumber
+        let num = pendingManualStepNumber ?? nextStepNumber
         let item = AnnotationItem(
             kind: .stepNumber(
                 center: normPoint,
                 number: num,
                 style: stepNumberStyle,
-                fontName: textFontName,
-                sizeRatio: 0.036
+                fontName: stepNumberFontName,
+                sizeRatio: stepNumberSizeRatio
             ),
             color: annotationColor,
             lineWidthRatio: annotationLineWidthRatio,
@@ -696,6 +717,191 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             opacity: annotationOpacity
         )
         addPageAnnotation(item)
+        if pendingManualStepNumber != nil {
+            pendingManualStepNumber = nil
+        } else {
+            nextStepNumber = num + 1
+        }
+    }
+
+    func selectStepNumberTool(style: StepNumberStyle, specificNumber: Int? = nil) {
+        activeAnnotationTool = .stepNumber
+        stepNumberStyle = style
+        pendingManualStepNumber = specificNumber
+        if let ann = selectedAnnotation, case .stepNumber(let c, let n, _, let f, let sz) = ann.kind {
+            updateSelectedAnnotation { item in
+                item.kind = .stepNumber(center: c, number: specificNumber ?? n, style: style, fontName: f, sizeRatio: sz)
+            }
+        }
+    }
+
+    func setStepNumberFontName(_ family: String) {
+        stepNumberFontName = family
+        if let ann = selectedAnnotation, case .stepNumber(let c, let n, let st, _, let sz) = ann.kind {
+            updateSelectedAnnotation { item in
+                item.kind = .stepNumber(center: c, number: n, style: st, fontName: family, sizeRatio: sz)
+            }
+        }
+    }
+
+    func setStepNumberSizeRatio(_ ratio: CGFloat) {
+        let clamped = max(0.014, min(0.080, ratio))
+        stepNumberSizeRatio = clamped
+        if let ann = selectedAnnotation, case .stepNumber(let c, let n, let st, let f, _) = ann.kind {
+            updateSelectedAnnotation { item in
+                item.kind = .stepNumber(center: c, number: n, style: st, fontName: f, sizeRatio: clamped)
+            }
+        }
+    }
+
+    func stepStepNumberSizeRatio(delta: CGFloat) {
+        let cur = selectedAnnotation?.stepNumberAttributes?.sizeRatio ?? stepNumberSizeRatio
+        setStepNumberSizeRatio(cur + delta)
+    }
+
+    func setAnnotationColor(_ color: RGBAColor) {
+        annotationColor = color
+        if selectedAnnotationID != nil {
+            updateSelectedAnnotation { $0.color = color }
+        }
+    }
+
+    func setAnnotationLineWidth(_ ratio: CGFloat) {
+        let clamped = max(0.002, min(0.018, ratio))
+        annotationLineWidthRatio = clamped
+        if selectedAnnotationID != nil {
+            updateSelectedAnnotation({ $0.lineWidthRatio = clamped }, recordUndo: false)
+        }
+    }
+
+    func stepAnnotationLineWidth(delta: CGFloat) {
+        let cur = selectedAnnotation?.lineWidthRatio ?? annotationLineWidthRatio
+        let clamped = max(0.002, min(0.018, cur + delta))
+        annotationLineWidthRatio = clamped
+        if selectedAnnotationID != nil {
+            updateSelectedAnnotation { $0.lineWidthRatio = clamped }
+        }
+    }
+
+    func setAnnotationLineStyle(_ style: AnnotationLineStyle) {
+        annotationLineStyle = style
+        if selectedAnnotationID != nil {
+            updateSelectedAnnotation { $0.lineStyle = style }
+        }
+    }
+
+    func setAnnotationFillShape(_ filled: Bool) {
+        annotationFillShape = filled
+        guard let ann = selectedAnnotation else { return }
+        updateSelectedAnnotation { item in
+            switch item.kind {
+            case .rectangle(let r, _): item.kind = .rectangle(rect: r, filled: filled)
+            case .triangle(let r, _): item.kind = .triangle(rect: r, filled: filled)
+            case .ellipse(let r, _): item.kind = .ellipse(rect: r, filled: filled)
+            case .star(let r, _): item.kind = .star(rect: r, filled: filled)
+            default: break
+            }
+        }
+    }
+
+    func setAnnotationOpacity(_ opacity: CGFloat) {
+        let clamped = max(0.05, min(1.0, opacity))
+        annotationOpacity = clamped
+        if selectedAnnotationID != nil {
+            updateSelectedAnnotation({ $0.opacity = clamped }, recordUndo: false)
+        }
+    }
+
+    func setRectangleCornerRadiusRatio(_ ratio: CGFloat, recordUndo: Bool = false) {
+        let clamped = max(0.0, min(0.5, ratio))
+        rectangleCornerRadiusRatio = clamped
+        if selectedAnnotationID != nil {
+            updateSelectedAnnotation({ $0.cornerRadiusRatio = clamped }, recordUndo: recordUndo)
+        }
+    }
+
+    func setWatermarkStyle(_ style: WatermarkStyle) {
+        watermarkStyle = style
+        if let attrs = selectedAnnotation?.watermarkAttributes {
+            updateSelectedAnnotation { item in
+                item.kind = .watermark(rect: attrs.rect, text: attrs.text, style: style, fontName: attrs.fontName, sizeRatio: attrs.sizeRatio, rotationDegrees: attrs.rotationDegrees, density: attrs.density)
+            }
+        }
+    }
+
+    func setWatermarkText(_ text: String, recordUndo: Bool = false) {
+        watermarkText = text
+        if let attrs = selectedAnnotation?.watermarkAttributes {
+            updateSelectedAnnotation({ item in
+                item.kind = .watermark(rect: attrs.rect, text: text, style: attrs.style, fontName: attrs.fontName, sizeRatio: attrs.sizeRatio, rotationDegrees: attrs.rotationDegrees, density: attrs.density)
+            }, recordUndo: recordUndo)
+        }
+    }
+
+    func setWatermarkSizeRatio(_ ratio: CGFloat, recordUndo: Bool = false) {
+        let clamped = max(0.016, min(0.10, ratio))
+        watermarkSizeRatio = clamped
+        if let attrs = selectedAnnotation?.watermarkAttributes {
+            updateSelectedAnnotation({ item in
+                item.kind = .watermark(rect: attrs.rect, text: attrs.text, style: attrs.style, fontName: attrs.fontName, sizeRatio: clamped, rotationDegrees: attrs.rotationDegrees, density: attrs.density)
+            }, recordUndo: recordUndo)
+        }
+    }
+
+    func setWatermarkRotationDegrees(_ deg: Double, recordUndo: Bool = false) {
+        let clamped = max(-90.0, min(90.0, deg))
+        watermarkRotationDegrees = clamped
+        if let attrs = selectedAnnotation?.watermarkAttributes {
+            updateSelectedAnnotation({ item in
+                item.kind = .watermark(rect: attrs.rect, text: attrs.text, style: attrs.style, fontName: attrs.fontName, sizeRatio: attrs.sizeRatio, rotationDegrees: clamped, density: attrs.density)
+            }, recordUndo: recordUndo)
+        }
+    }
+
+    func setWatermarkOpacity(_ opacity: CGFloat, recordUndo: Bool = false) {
+        let clamped = max(0.05, min(1.0, opacity))
+        watermarkOpacity = clamped
+        if selectedAnnotation?.watermarkAttributes != nil {
+            updateSelectedAnnotation({ $0.opacity = clamped }, recordUndo: recordUndo)
+        }
+    }
+
+    func setWatermarkDensity(_ density: CGFloat, recordUndo: Bool = false) {
+        let clamped = max(0.4, min(2.2, density))
+        watermarkDensity = clamped
+        if let attrs = selectedAnnotation?.watermarkAttributes {
+            updateSelectedAnnotation({ item in
+                item.kind = .watermark(rect: attrs.rect, text: attrs.text, style: attrs.style, fontName: attrs.fontName, sizeRatio: attrs.sizeRatio, rotationDegrees: attrs.rotationDegrees, density: clamped)
+            }, recordUndo: recordUndo)
+        }
+    }
+
+    func setSpotlightDarkness(_ darkness: CGFloat, recordUndo: Bool = false) {
+        let clamped = max(0.15, min(0.90, darkness))
+        spotlightDarkness = clamped
+        if let attrs = selectedAnnotation?.spotlightAttributes {
+            updateSelectedAnnotation({ item in
+                item.kind = .spotlight(rect: attrs.rect, darkness: clamped, cornerRadiusRatio: attrs.cornerRadiusRatio)
+            }, recordUndo: recordUndo)
+        }
+    }
+
+    func setSpotlightCornerRadiusRatio(_ ratio: CGFloat, recordUndo: Bool = false) {
+        let clamped = max(0.0, min(0.50, ratio))
+        spotlightCornerRadiusRatio = clamped
+        if let attrs = selectedAnnotation?.spotlightAttributes {
+            updateSelectedAnnotation({ item in
+                item.kind = .spotlight(rect: attrs.rect, darkness: attrs.darkness, cornerRadiusRatio: clamped)
+            }, recordUndo: recordUndo)
+        }
+    }
+
+    func setEraserWidth(_ ratio: CGFloat) {
+        eraserWidthRatio = max(0.003, min(0.030, ratio))
+    }
+
+    func stepEraserWidth(delta: CGFloat) {
+        setEraserWidth(eraserWidthRatio + delta)
     }
 
     func placeWatermarkOnCurrentPage() {
@@ -717,30 +923,272 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             opacity: watermarkOpacity
         )
         addPageAnnotation(item)
-        showToast("已添加页面水印")
+        showToast("已添加水印到画布")
     }
 
-    func commitPendingTextAnnotation() {
-        guard let origin = pendingTextAnnotationOrigin else { return }
-        let trimmed = pendingTextDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        pendingTextAnnotationOrigin = nil
-        pendingTextDraft = ""
-        guard !trimmed.isEmpty else { return }
-        let item = AnnotationItem(
-            kind: .text(
+    // MARK: - 文本标注内联编辑与富文本排版（与高级编辑 100% 一致）
+
+    func beginInlineTextEditing(at normOrigin: CGPoint, existingItem: AnnotationItem? = nil) {
+        commitInlineTextIfNeeded()
+        if let existing = existingItem, let attrs = existing.textAttributes {
+            editingTextNormalizedOrigin = attrs.origin
+            editingTextExistingID = existing.id
+            editingTextContent = attrs.text
+            editingTextSpans = attrs.spans
+            textFontName = attrs.fontName
+            textFontSize = attrs.fontSize
+            textIsBold = attrs.isBold
+            textIsItalic = attrs.isItalic
+            annotationColor = existing.color
+            selectedAnnotationID = existing.id
+        } else {
+            editingTextNormalizedOrigin = normOrigin
+            editingTextExistingID = nil
+            editingTextContent = ""
+            editingTextSpans = []
+        }
+        activeTextSelectionRange = NSRange(location: (editingTextContent as NSString).length, length: 0)
+    }
+
+    func commitInlineTextIfNeeded() {
+        guard let origin = editingTextNormalizedOrigin else { return }
+        let content = editingTextContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spans = editingTextSpans
+        let existingID = editingTextExistingID
+        editingTextNormalizedOrigin = nil
+        editingTextExistingID = nil
+        editingTextContent = ""
+        editingTextSpans = []
+
+        if content.isEmpty {
+            if let existingID {
+                deleteAnnotation(id: existingID)
+            }
+            return
+        }
+
+        if let existingID, pages.indices.contains(selectedPageIndex),
+           let idx = pages[selectedPageIndex].annotations.firstIndex(where: { $0.id == existingID }) {
+            recordUndoPoint()
+            pages[selectedPageIndex].annotations[idx].kind = .text(
                 origin: origin,
-                text: trimmed,
+                text: content,
                 fontName: textFontName,
-                fontSize: textFontSizeRatio,
+                fontSize: textFontSize,
                 isBold: textIsBold,
-                isItalic: textIsItalic
-            ),
-            color: annotationColor,
-            lineWidthRatio: annotationLineWidthRatio,
-            lineStyle: .solid,
-            opacity: annotationOpacity
+                isItalic: textIsItalic,
+                spans: spans
+            )
+            pages[selectedPageIndex].annotations[idx].color = annotationColor
+            pages[selectedPageIndex].annotations[idx].opacity = annotationOpacity
+        } else {
+            let item = AnnotationItem(
+                kind: .text(
+                    origin: origin,
+                    text: content,
+                    fontName: textFontName,
+                    fontSize: textFontSize,
+                    isBold: textIsBold,
+                    isItalic: textIsItalic,
+                    spans: spans
+                ),
+                color: annotationColor,
+                lineWidthRatio: annotationLineWidthRatio,
+                lineStyle: .solid,
+                opacity: annotationOpacity
+            )
+            addPageAnnotation(item)
+            selectedAnnotationID = item.id
+        }
+    }
+
+    func cancelInlineTextEditing() {
+        editingTextNormalizedOrigin = nil
+        editingTextExistingID = nil
+        editingTextContent = ""
+        editingTextSpans = []
+    }
+
+    func setTextFontName(_ family: String) {
+        textFontName = family
+        if let ann = selectedAnnotation, let attrs = ann.textAttributes {
+            updateSelectedAnnotation { item in
+                item.kind = .text(origin: attrs.origin, text: attrs.text, fontName: family, fontSize: attrs.fontSize, isBold: attrs.isBold, isItalic: attrs.isItalic, spans: attrs.spans)
+            }
+        }
+    }
+
+    func setTextFontSize(_ size: CGFloat) {
+        let clamped = max(8, min(144, size))
+        textFontSize = clamped
+        if let ann = selectedAnnotation, let attrs = ann.textAttributes {
+            updateSelectedAnnotation { item in
+                item.kind = .text(origin: attrs.origin, text: attrs.text, fontName: attrs.fontName, fontSize: clamped, isBold: attrs.isBold, isItalic: attrs.isItalic, spans: attrs.spans)
+            }
+        }
+    }
+
+    func stepTextFontSize(delta: CGFloat) {
+        let cur = selectedAnnotation?.textAttributes?.fontSize ?? textFontSize
+        setTextFontSize(cur + delta)
+    }
+
+    var hasActiveSyncedText: Bool {
+        editingTextNormalizedOrigin != nil || (selectedAnnotation?.textAttributes != nil)
+    }
+
+    var syncedTextContent: String {
+        if editingTextNormalizedOrigin != nil { return editingTextContent }
+        return selectedAnnotation?.textAttributes?.text ?? ""
+    }
+
+    var syncedTextSpans: [TextStyleSpan] {
+        if editingTextNormalizedOrigin != nil { return editingTextSpans }
+        return selectedAnnotation?.textAttributes?.spans ?? []
+    }
+
+    func updateSyncedText(content: String, spans: [TextStyleSpan], recordUndo: Bool = false) {
+        if editingTextNormalizedOrigin != nil {
+            editingTextContent = content
+            editingTextSpans = spans
+            return
+        }
+        if let ann = selectedAnnotation, let attrs = ann.textAttributes {
+            updateSelectedAnnotation({ item in
+                item.kind = .text(origin: attrs.origin, text: content, fontName: attrs.fontName, fontSize: attrs.fontSize, isBold: attrs.isBold, isItalic: attrs.isItalic, spans: spans)
+            }, recordUndo: recordUndo)
+        }
+    }
+
+    func activeRichStyleFlags() -> (bold: Bool, italic: Bool, underline: Bool, strikethrough: Bool, script: TextScriptStyle) {
+        if hasActiveSyncedText {
+            let text = syncedTextContent
+            let utf16Len = (text as NSString).length
+            let spans = syncedTextSpans
+            let baseBold = selectedAnnotation?.textAttributes?.isBold ?? textIsBold
+            let baseItalic = selectedAnnotation?.textAttributes?.isItalic ?? textIsItalic
+            if utf16Len > 0 {
+                let probeIdx = activeTextSelectionRange.location < utf16Len
+                    ? max(0, activeTextSelectionRange.location)
+                    : max(0, utf16Len - 1)
+                if let span = spans.first(where: { probeIdx >= $0.location && probeIdx < ($0.location + $0.length) }) {
+                    return (span.isBold, span.isItalic, span.isUnderline, span.isStrikethrough, span.script)
+                }
+            }
+            return (baseBold, baseItalic, false, false, .normal)
+        }
+        return (textIsBold, textIsItalic, false, false, .normal)
+    }
+
+    func applyRichTextFormatAction(_ action: AppViewModel.RichTextFormatAction) {
+        guard hasActiveSyncedText else {
+            if action == .bold { textIsBold.toggle() }
+            if action == .italic { textIsItalic.toggle() }
+            return
+        }
+        let currentText = syncedTextContent
+        let currentSpans = syncedTextSpans
+        let baseFontName = selectedAnnotation?.textAttributes?.fontName ?? textFontName
+        let baseFontSize = selectedAnnotation?.textAttributes?.fontSize ?? textFontSize
+        let baseBold = selectedAnnotation?.textAttributes?.isBold ?? textIsBold
+        let baseItalic = selectedAnnotation?.textAttributes?.isItalic ?? textIsItalic
+
+        let attr = AnnotationRenderer.buildAttributedString(
+            text: currentText,
+            familyName: baseFontName,
+            pointSize: baseFontSize,
+            baseBold: baseBold,
+            baseItalic: baseItalic,
+            spans: currentSpans,
+            color: annotationColor.nsColor,
+            shadow: nil
         )
-        addPageAnnotation(item)
+        let fullLen = attr.length
+        guard fullLen > 0 else {
+            if action == .bold { textIsBold.toggle() }
+            if action == .italic { textIsItalic.toggle() }
+            return
+        }
+
+        let sel = activeTextSelectionRange
+        let targetRange: NSRange = (sel.length > 0 && sel.location + sel.length <= fullLen)
+            ? sel
+            : NSRange(location: 0, length: fullLen)
+
+        let existingAttrs = attr.attributes(at: targetRange.location, effectiveRange: nil)
+        let curBold = (existingAttrs[AnnotationRenderer.richBoldKey] as? Bool) ?? baseBold
+        let curItalic = (existingAttrs[AnnotationRenderer.richItalicKey] as? Bool) ?? baseItalic
+        let curUnderline = ((existingAttrs[.underlineStyle] as? Int) ?? 0) != 0
+        let curStrike = ((existingAttrs[.strikethroughStyle] as? Int) ?? 0) != 0
+        let curScript = TextScriptStyle(rawValue: (existingAttrs[AnnotationRenderer.richScriptKey] as? Int) ?? 0) ?? .normal
+
+        var workingSpans = AnnotationRenderer.extractStyleSpans(from: attr)
+        if workingSpans.isEmpty {
+            workingSpans = [TextStyleSpan(location: 0, length: fullLen, isBold: baseBold, isItalic: baseItalic)]
+        }
+
+        let mutable = AnnotationRenderer.buildAttributedString(
+            text: currentText,
+            familyName: baseFontName,
+            pointSize: baseFontSize,
+            baseBold: baseBold,
+            baseItalic: baseItalic,
+            spans: workingSpans,
+            color: annotationColor.nsColor,
+            shadow: nil
+        )
+
+        mutable.enumerateAttributes(in: targetRange, options: []) { attrs, subRange, _ in
+            let sBold = (attrs[AnnotationRenderer.richBoldKey] as? Bool) ?? curBold
+            let sItalic = (attrs[AnnotationRenderer.richItalicKey] as? Bool) ?? curItalic
+            let sUnderline = ((attrs[.underlineStyle] as? Int) ?? 0) != 0
+            let sStrike = ((attrs[.strikethroughStyle] as? Int) ?? 0) != 0
+            let sScript = TextScriptStyle(rawValue: (attrs[AnnotationRenderer.richScriptKey] as? Int) ?? 0) ?? .normal
+
+            var nextBold = sBold
+            var nextItalic = sItalic
+            var nextUnderline = sUnderline
+            var nextStrike = sStrike
+            var nextScript = sScript
+
+            switch action {
+            case .bold: nextBold = !curBold
+            case .italic: nextItalic = !curItalic
+            case .underline: nextUnderline = !curUnderline
+            case .strikethrough: nextStrike = !curStrike
+            case .superscript: nextScript = (curScript == .superscript) ? .normal : .superscript
+            case .subscriptText: nextScript = (curScript == .subscriptText) ? .normal : .subscriptText
+            }
+
+            let fontPt = nextScript == .normal ? baseFontSize : max(8.0, baseFontSize * 0.68)
+            let updatedFont = AnnotationRenderer.resolvedFont(
+                familyName: baseFontName,
+                size: fontPt,
+                isBold: nextBold,
+                isItalic: nextItalic
+            )
+            mutable.addAttribute(.font, value: updatedFont, range: subRange)
+            mutable.addAttribute(AnnotationRenderer.richBoldKey, value: nextBold, range: subRange)
+            mutable.addAttribute(AnnotationRenderer.richItalicKey, value: nextItalic, range: subRange)
+            mutable.addAttribute(AnnotationRenderer.richScriptKey, value: nextScript.rawValue, range: subRange)
+            if nextUnderline {
+                mutable.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: subRange)
+            } else {
+                mutable.removeAttribute(.underlineStyle, range: subRange)
+            }
+            if nextStrike {
+                mutable.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: subRange)
+            } else {
+                mutable.removeAttribute(.strikethroughStyle, range: subRange)
+            }
+        }
+
+        let updatedSpans = AnnotationRenderer.extractStyleSpans(from: mutable)
+        if targetRange.length == fullLen {
+            if action == .bold { textIsBold = !curBold }
+            if action == .italic { textIsItalic = !curItalic }
+        }
+        updateSyncedText(content: currentText, spans: updatedSpans, recordUndo: true)
     }
 
     // MARK: - 裁剪 / 旋转 / 翻转 / 透视 / 智能抠图（仅对当前选中图片生效）
@@ -1003,7 +1451,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         if let curImg = selectedImageID, page.items.contains(where: { $0.id == curImg }) {
             // keep
         } else {
-            selectedImageID = page.items.first?.id
+            selectedImageID = nil
         }
     }
 
@@ -1151,6 +1599,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     private var pageBgColorPanelBridge: PageBackgroundColorPanelBridge? = nil
+    private var markupColorPanelBridge: PageBackgroundColorPanelBridge? = nil
 
     func openSystemColorPanelForPageBackground() {
         let initial = currentPage?.backgroundColor ?? RGBAColor(red: 1, green: 1, blue: 1, alpha: 1)
@@ -1161,6 +1610,16 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
         pageBgColorPanelBridge = bridge
         bridge.present(initialColor: initial)
+    }
+
+    func openSystemColorPanelForMarkup() {
+        let bridge = PageBackgroundColorPanelBridge { [weak self] picked in
+            Task { @MainActor [weak self] in
+                self?.annotationColor = picked
+            }
+        }
+        markupColorPanelBridge = bridge
+        bridge.present(initialColor: annotationColor)
     }
 
     func applyCurrentPageSetupToAllPages() {

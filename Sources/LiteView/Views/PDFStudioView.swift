@@ -14,9 +14,7 @@ struct PDFStudioView: View {
     @State private var isDropTargetedOnPage: Bool = false
     @State private var isDropTargetedOnRail: Bool = false
     @State private var isAlignExpanded: Bool = false
-    @State private var isSnapPopoverPresented: Bool = false
     @State private var isFolderPickerPresented: Bool = false
-    @State private var isPageBgColorPopoverPresented: Bool = false
 
     private let leftRailWidth: CGFloat = 168
     private let rightPanelWidth: CGFloat = 296
@@ -53,30 +51,26 @@ struct PDFStudioView: View {
                 .padding(.top, topEdgeMargin)
                 .padding(.horizontal, 14)
 
-            // 顶部 Toast 提示
+            // 提示文字：原地柔和浮现（不从上方滑落）
             if let toast = state.statusToast {
                 Text(toast)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
                     .glassEffect(.regular, in: .capsule)
                     .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
-                    .padding(.top, topEdgeMargin + 48)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .padding(.top, topEdgeMargin + 50)
+                    .transition(.opacity)
                     .allowsHitTesting(false)
             }
         }
         .animation(.easeInOut(duration: 0.18), value: state.statusToast)
         .sheet(isPresented: $isFolderPickerPresented) {
             PDFInAppFolderImagePickerSheet(
-                folderURL: state.currentFolderURL,
-                entries: state.folderImageEntries,
+                state: state,
                 onImport: { urls, asSeparatePages in
                     state.insertImages(from: urls, asSeparatePages: asSeparatePages)
-                },
-                onBrowseExternal: { asSeparatePages in
-                    state.promptInsertImagesFromDisk(asSeparatePages: asSeparatePages)
                 }
             )
         }
@@ -92,15 +86,15 @@ struct PDFStudioView: View {
 
     private var topToolbar: some View {
         HStack(spacing: 0) {
-            // 1. 左侧：预留红绿灯安全区 + [撤销 | 前进] + [另存 | 保存 PDF(蓝色)]
+            // 1. 左侧：预留红绿灯安全区 + [撤销 | 前进] + [导出 PDF]（与撤销前进同款液态玻璃高度与图标字号，无蓝色实心底色）
             HStack(spacing: 8) {
-                // 撤销 / 前进
+                // 撤销 / 前进（与 AnnotationUndoRedoPill 尺寸字号完全一致）
                 HStack(spacing: 2) {
                     Button {
                         state.undo()
                     } label: {
                         Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 14.5, weight: .medium))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(state.canUndo ? Color.primary : Color.secondary.opacity(0.45))
                             .frame(width: 36, height: 34)
                             .contentShape(Rectangle())
@@ -113,39 +107,37 @@ struct PDFStudioView: View {
                         state.redo()
                     } label: {
                         Image(systemName: "arrow.uturn.forward")
-                            .font(.system(size: 14.5, weight: .medium))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(state.canRedo ? Color.primary : Color.secondary.opacity(0.45))
                             .frame(width: 36, height: 34)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!state.canRedo)
-                    .help("前进 / 重做 (⇧⌘Z)")
+                    .help("前进 (⇧⌘Z)")
                 }
-                .padding(.horizontal, 5)
-                .frame(width: 86, height: 38)
+                .padding(.horizontal, 6)
+                .frame(width: LiteViewLayout.leftGroupFixedWidth, height: 38)
                 .blocksWindowDrag()
                 .glassEffect(.regular.interactive(), in: .capsule)
 
-                // 前进按钮右侧：仅保留一个蓝色「导出 PDF」按钮（图标 + 文字）
+                // 前进按钮右侧：仅保留一个蓝色「导出 PDF」按钮（图标 + 文字，取消蓝色实心底色，与撤销前进胶囊同高同材质）
                 Button {
                     state.saveAsPDFWithPanel()
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.down.doc")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 15, weight: .medium))
                         Text("导出 PDF")
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color.accentColor)
                     .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(Capsule(style: .continuous).fill(Color.accentColor))
+                    .frame(height: 34)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 4)
                 .frame(height: 38)
                 .blocksWindowDrag()
                 .glassEffect(.regular.interactive(), in: .capsule)
@@ -260,87 +252,57 @@ struct PDFStudioView: View {
         .frame(height: 38)
     }
 
-    /// 中央工具胶囊：插图 | 吸附(含下拉菜单) | 对齐方式(同行展开6种) | 页面正中 | 适配边距 | 上移一层 | 下移一层 | 删除
+    /// 中央工具胶囊（与撤销/前进同款 38pt 胶囊与 15pt 图标规格）：插图 | 吸附 | 对齐方式(同行展开6种) | 页面正中 | 适配边距 | 上移一层 | 下移一层 | 删除
     private var centerActionToolbarCapsule: some View {
         let noSelection = !state.hasSelectedImage
 
         return HStack(spacing: 2) {
-            // 1. 插图（打开本 App 当前文件夹多选选图面板）
+            // 1. 插图
             centerIconBtn("photo.badge.plus", help: "插入图片（从当前文件夹多选）") {
                 isFolderPickerPresented = true
             }
 
-            // 2. 吸附（主按钮全部启用/关闭 + 右侧下拉小箭头单独配置三项吸附）
-            HStack(spacing: 0) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        state.toggleAllSnap()
-                    }
-                } label: {
-                    MagnetSnapIconView(isActive: state.isAnySnapEnabled)
-                        .frame(width: 28, height: 30)
-                        .contentShape(Rectangle())
+            // 2. 吸附（不显示下拉箭头；独立三项吸附开关位于右侧「页面」标签页中）
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    state.toggleAllSnap()
                 }
-                .buttonStyle(.plain)
-                .help(state.isAnySnapEnabled ? "吸附：已启用（点击关闭全部吸附）" : "吸附：已关闭（点击启用全部吸附）")
-
-                Button {
-                    isSnapPopoverPresented.toggle()
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(state.isAnySnapEnabled ? Color.accentColor : Color.secondary)
-                        .frame(width: 14, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("展开吸附子选项")
-                .popover(isPresented: $isSnapPopoverPresented, arrowEdge: .bottom) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("居中吸附", isOn: $state.snapToCenter)
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 12.5))
-                        Toggle("图片之间吸附", isOn: $state.snapBetweenImages)
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 12.5))
-                        Toggle("边距吸附", isOn: $state.snapToMargins)
-                            .toggleStyle(.checkbox)
-                            .font(.system(size: 12.5))
-                    }
-                    .padding(12)
-                    .frame(width: 148, alignment: .leading)
-                }
+            } label: {
+                MagnetSnapIconView(isActive: state.isAnySnapEnabled)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        Circle()
+                            .fill(state.isAnySnapEnabled ? Color.accentColor.opacity(0.16) : Color.clear)
+                            .frame(width: 30, height: 30)
+                    )
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 3)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(state.isAnySnapEnabled ? Color.accentColor.opacity(0.14) : Color.clear)
-                    .frame(height: 28)
-            )
+            .buttonStyle(.plain)
+            .help(state.isAnySnapEnabled ? "吸附：已开启（点击关闭；可在右侧「页面」单独配置）" : "吸附：已关闭（点击全部启用）")
 
             // 3. 对齐方式（点击同行展开 6 种对齐，再点收起；仅点击某对齐方式不收起）
-            HStack(spacing: 1) {
+            HStack(spacing: 2) {
                 Button {
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                         isAlignExpanded.toggle()
                     }
                 } label: {
                     Image(systemName: "align.horizontal.left")
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(isAlignExpanded ? Color.accentColor : Color.primary)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 34, height: 34)
                         .background(
                             Circle()
                                 .fill(isAlignExpanded ? Color.accentColor.opacity(0.16) : Color.clear)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 30, height: 30)
                         )
-                        .contentShape(Circle())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(isAlignExpanded ? "收起对齐方式" : "对齐方式（点击展开六种对齐）")
 
                 if isAlignExpanded {
-                    HStack(spacing: 1) {
+                    HStack(spacing: 2) {
                         centerIconBtn("align.horizontal.left", help: "左对齐 (⌘⌥L)", disabled: noSelection) {
                             state.alignSelectedImage(.alignLeft)
                         }
@@ -364,7 +326,7 @@ struct PDFStudioView: View {
                     .background(
                         Capsule(style: .continuous)
                             .fill(Color.primary.opacity(0.06))
-                            .frame(height: 28)
+                            .frame(height: 30)
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
                 }
@@ -396,10 +358,10 @@ struct PDFStudioView: View {
             } label: {
                 let canDel = state.hasSelectedImage || state.selectedAnnotationID != nil
                 Image(systemName: "trash")
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(canDel ? Color.red : Color.secondary.opacity(0.45))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Circle())
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!state.hasSelectedImage && state.selectedAnnotationID == nil)
@@ -413,17 +375,17 @@ struct PDFStudioView: View {
     private func centerIconBtn(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13.5, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(disabled ? Color.secondary.opacity(0.42) : Color.primary)
-                .frame(width: 30, height: 30)
-                .contentShape(Circle())
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(disabled)
         .help(help)
     }
 
-    // MARK: - 1. 左侧多页缩略图栏（标题 + 页面背景色切换按钮 + 「+」添加页面按钮）
+    // MARK: - 1. 左侧多页缩略图栏（标题 + 本 App 默认样式彩虹环颜色切换 + 「+」添加页面按钮）
 
     private var leftThumbnailRail: some View {
         let activeBgColor = state.currentPage?.backgroundColor ?? RGBAColor(red: 1, green: 1, blue: 1, alpha: 1)
@@ -435,42 +397,51 @@ struct PDFStudioView: View {
                     .foregroundStyle(.primary)
                 Spacer()
 
-                // 添加页面按钮左边：PDF 背景色切换（点击展开已有的 MacNativeColorPopoverContent 颜色菜单）
-                Button {
-                    isPageBgColorPopoverPresented.toggle()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(Color(nsColor: activeBgColor.nsColor))
-                            .frame(width: 16, height: 16)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Color.primary.opacity(0.28), lineWidth: 1)
-                            )
+                // 添加页面按钮左边：本 App 默认颜色选择器样式（彩虹环 + 当前色点 + 下拉箭头，展开 MacNativeColorPopoverContent）
+                HoverDropdownControl {
+                    HStack(spacing: 2) {
+                        ZStack {
+                            Circle()
+                                .strokeBorder(
+                                    AngularGradient(
+                                        colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
+                                        center: .center
+                                    ),
+                                    lineWidth: 2.2
+                                )
+                                .frame(width: 15, height: 15)
+                            Circle()
+                                .fill(Color(nsColor: activeBgColor.nsColor))
+                                .frame(width: 9, height: 9)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.secondary)
                     }
-                    .frame(width: 24, height: 24)
-                    .background(Circle().fill(Color.primary.opacity(0.07)))
-                    .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("切换 PDF 页面背景色")
-                .popover(isPresented: $isPageBgColorPopoverPresented, arrowEdge: .bottom) {
+                    .padding(.horizontal, 5)
+                    .frame(height: 24)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .contentShape(Capsule())
+                } popoverContent: { close in
                     VStack(spacing: 0) {
                         MacNativeColorPopoverContent(
                             activeColor: activeBgColor,
                             onSelectColor: { picked in
                                 state.setCurrentPageBackgroundColor(picked, recordUndo: true)
+                                close()
                             },
                             onOpenSystemColorPanel: {
-                                isPageBgColorPopoverPresented = false
-                                state.openSystemColorPanelForPageBackground()
+                                close()
+                                DispatchQueue.main.async {
+                                    state.openSystemColorPanelForPageBackground()
+                                }
                             }
                         )
                         if state.pages.count > 1 {
                             Divider().opacity(0.35)
                             Button {
                                 state.applyCurrentBackgroundColorToAllPages()
-                                isPageBgColorPopoverPresented = false
+                                close()
                             } label: {
                                 Text("应用此背景色到全部页面")
                                     .font(.system(size: 11.5, weight: .medium))
@@ -482,6 +453,7 @@ struct PDFStudioView: View {
                         }
                     }
                 }
+                .help("切换 PDF 页面背景色")
 
                 Button {
                     state.addBlankPage()
@@ -571,7 +543,7 @@ struct PDFStudioView: View {
                                 .onTapGesture {
                                     state.selectedImageID = nil
                                     state.selectedAnnotationID = nil
-                                    state.commitPendingTextAnnotation()
+                                    state.commitInlineTextIfNeeded()
                                 }
 
                             PDFInteractivePageCanvas(
@@ -767,145 +739,534 @@ struct PDFStudioView: View {
     }
 }
 
-// MARK: - 本 App 内置当前文件夹多选选图浮层
+// MARK: - 本 App 内置多文件夹选图浮层（左侧展示本 App 全部已有/固定文件夹含捕获历史记录 + 其他文件夹；底部对称排布全选 / 插入模式 / 取消完成）
+
+private enum PDFPickerFolderSource: Hashable {
+    case currentFolder
+    case favorites
+    case captureHistory(subfolder: URL?)
+    case pinnedFolder(URL)
+    case customFolder(URL)
+}
 
 private struct PDFInAppFolderImagePickerSheet: View {
-    let folderURL: URL?
-    let entries: [PhotoEntry]
+    @ObservedObject var state: PDFStudioState
     let onImport: ([URL], Bool) -> Void
-    let onBrowseExternal: (Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var activeSource: PDFPickerFolderSource = .currentFolder
+    @State private var displayedEntries: [PhotoEntry] = []
     @State private var selectedURLs: [URL] = []
     @State private var importAsSeparatePages: Bool = false
+    @State private var customBrowsedFolders: [URL] = []
+    @State private var isCaptureSubfoldersExpanded: Bool = false
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
+    private var unaddedCurrentFolderURL: URL? {
+        guard let cur = state.currentFolderURL?.standardizedFileURL else { return nil }
+        if cur == state.captureHistoryRootURL.standardizedFileURL { return nil }
+        if state.captureHistorySubfolders.contains(where: { $0.standardizedFileURL == cur }) { return nil }
+        if state.pinnedFolderURLs.contains(where: { $0.standardizedFileURL == cur }) { return nil }
+        return cur
+    }
+
+    private var activeFolderTitle: String {
+        switch activeSource {
+        case .currentFolder:
+            return state.currentFolderURL.map { folderDisplayName($0) } ?? "当前文件夹"
+        case .favorites:
+            return "个人收藏"
+        case .captureHistory(let sub):
+            return sub?.lastPathComponent ?? "捕获历史记录"
+        case .pinnedFolder(let url), .customFolder(let url):
+            return folderDisplayName(url)
+        }
+    }
+
+    private var allVisibleURLs: [URL] {
+        displayedEntries.compactMap(\.url)
+    }
+
+    private var isAllCurrentSelected: Bool {
+        let visible = allVisibleURLs
+        guard !visible.isEmpty else { return false }
+        let selectedSet = Set(selectedURLs.map(\.standardizedFileURL))
+        return visible.allSatisfy { selectedSet.contains($0.standardizedFileURL) }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            // 顶部标题栏
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("从当前文件夹选择图片")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(folderURL?.lastPathComponent ?? "当前相册")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Picker("", selection: $importAsSeparatePages) {
-                    Text("插入到当前页").tag(false)
-                    Text("每图新建一页").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 196)
-
-                Button {
-                    let mode = importAsSeparatePages
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                        onBrowseExternal(mode)
-                    }
-                } label: {
-                    Label("其他文件夹…", systemImage: "folder")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+        HStack(spacing: 0) {
+            // 左侧：本 App 全部已有与已固定文件夹 + 底部「其他文件夹…」
+            leftFolderSidebar
+                .frame(width: 204)
+                .background(Color(nsColor: .windowBackgroundColor).opacity(0.75))
 
             Divider()
 
-            // 图片网格（默认多选，点击勾选）
-            if entries.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 32, weight: .light))
-                        .foregroundStyle(.secondary)
-                    Text("当前文件夹中没有可选择的本地图片")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    Button("从访达选择图片…") {
+            // 右侧：当前文件夹名 + 四列多选网格 + 底部对称操作栏
+            VStack(spacing: 0) {
+                // 顶部：仅显示当前选中的文件夹名称
+                HStack {
+                    Text(activeFolderTitle)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider().opacity(0.5)
+
+                // 中央多选图片网格
+                if displayedEntries.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 32, weight: .light))
+                            .foregroundStyle(.secondary)
+                        Text("此位置暂无可选本地图片")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 10) {
+                            ForEach(displayedEntries) { entry in
+                                if let url = entry.url {
+                                    let std = url.standardizedFileURL
+                                    let orderIndex = selectedURLs.firstIndex(where: { $0.standardizedFileURL == std })
+                                    PDFPickerThumbnailCell(
+                                        entry: entry,
+                                        selectedOrder: orderIndex.map { $0 + 1 }
+                                    ) {
+                                        if let idx = selectedURLs.firstIndex(where: { $0.standardizedFileURL == std }) {
+                                            selectedURLs.remove(at: idx)
+                                        } else {
+                                            selectedURLs.append(url)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                    }
+                }
+
+                Divider().opacity(0.5)
+
+                // 底部操作栏：左侧「全选」 | 中央对称「插入到当前页 / 每图新建一页」 | 右侧「取消 / 完成」（无小文字提示）
+                HStack(spacing: 10) {
+                    Button(isAllCurrentSelected ? "取消全选" : "全选") {
+                        let visible = allVisibleURLs
+                        if isAllCurrentSelected {
+                            let visibleSet = Set(visible.map(\.standardizedFileURL))
+                            selectedURLs.removeAll { visibleSet.contains($0.standardizedFileURL) }
+                        } else {
+                            var existing = Set(selectedURLs.map(\.standardizedFileURL))
+                            for u in visible where !existing.contains(u.standardizedFileURL) {
+                                selectedURLs.append(u)
+                                existing.insert(u.standardizedFileURL)
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(allVisibleURLs.isEmpty)
+
+                    Spacer(minLength: 8)
+
+                    // 插入到当前页 / 每图新建一页（关于全选与取消按钮对称居中）
+                    HStack(spacing: 2) {
+                        Button {
+                            importAsSeparatePages = false
+                        } label: {
+                            Text("插入到当前页")
+                                .font(.system(size: 12, weight: !importAsSeparatePages ? .semibold : .medium))
+                                .foregroundStyle(!importAsSeparatePages ? Color.white : Color.primary)
+                                .padding(.horizontal, 11)
+                                .frame(height: 26)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(!importAsSeparatePages ? Color.accentColor : Color.clear)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            importAsSeparatePages = true
+                        } label: {
+                            Text("每图新建一页")
+                                .font(.system(size: 12, weight: importAsSeparatePages ? .semibold : .medium))
+                                .foregroundStyle(importAsSeparatePages ? Color.white : Color.primary)
+                                .padding(.horizontal, 11)
+                                .frame(height: 26)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(importAsSeparatePages ? Color.accentColor : Color.clear)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(2)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.07)))
+
+                    Spacer(minLength: 8)
+
+                    Button("取消") {
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
+
+                    Button(selectedURLs.isEmpty ? "完成" : "完成 (\(selectedURLs.count))") {
+                        let chosen = selectedURLs
                         let mode = importAsSeparatePages
                         dismiss()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                            onBrowseExternal(mode)
+                        if !chosen.isEmpty {
+                            onImport(chosen, mode)
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(selectedURLs.isEmpty)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(entries) { entry in
-                            if let url = entry.url {
-                                let orderIndex = selectedURLs.firstIndex(of: url)
-                                PDFPickerThumbnailCell(
-                                    entry: entry,
-                                    selectedOrder: orderIndex.map { $0 + 1 }
-                                ) {
-                                    if let idx = selectedURLs.firstIndex(of: url) {
-                                        selectedURLs.remove(at: idx)
-                                    } else {
-                                        selectedURLs.append(url)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+            }
+            .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .frame(width: 840, height: 520)
+        .onAppear {
+            selectInitialSource()
+        }
+    }
+
+    // MARK: - 左侧边栏（与本 App 侧边栏完全对应：收藏夹 / 捕获历史记录及子文件夹 / 已添加文件夹 / 当前文件夹 / 其他文件夹…）
+
+    private var leftFolderSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. 收藏夹
+                    sidebarSectionHeader("收藏夹") {
+                        folderRow(
+                            title: "个人收藏",
+                            icon: "heart.fill",
+                            iconColor: .pink,
+                            isSelected: activeSource == .favorites
+                        ) {
+                            switchSource(to: .favorites)
+                        }
+                    }
+
+                    // 2. 捕获历史记录（含子文件夹展开）
+                    if state.isPhotosSidebarVisible {
+                        sidebarSectionHeader("照片与捕获") {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Button {
+                                        switchSource(to: .captureHistory(subfolder: nil))
+                                    } label: {
+                                        let selected = activeSource == .captureHistory(subfolder: nil)
+                                        HStack(spacing: 8) {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                    .fill(
+                                                        LinearGradient(
+                                                            colors: [
+                                                                Color(red: 0.14, green: 0.72, blue: 1.0),
+                                                                Color(red: 0.48, green: 0.36, blue: 0.98),
+                                                                Color(red: 1.0, green: 0.34, blue: 0.56)
+                                                            ],
+                                                            startPoint: .topLeading,
+                                                            endPoint: .bottomTrailing
+                                                        )
+                                                    )
+                                                    .frame(width: 18, height: 18)
+                                                Image(systemName: "clock.arrow.circlepath")
+                                                    .font(.system(size: 10.5, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                            }
+                                            Text("捕获历史记录")
+                                                .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                                                .foregroundStyle(selected ? Color.white : Color.primary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 30)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(selected ? Color.accentColor : Color.clear)
+                                        )
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if !state.captureHistorySubfolders.isEmpty {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.16)) {
+                                                isCaptureSubfoldersExpanded.toggle()
+                                            }
+                                        } label: {
+                                            Image(systemName: isCaptureSubfoldersExpanded ? "chevron.down" : "chevron.right")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 20, height: 26)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                if isCaptureSubfoldersExpanded {
+                                    ForEach(state.captureHistorySubfolders, id: \.self) { subURL in
+                                        folderRow(
+                                            title: subURL.lastPathComponent,
+                                            icon: "folder",
+                                            iconColor: .secondary,
+                                            isSelected: activeSource == .captureHistory(subfolder: subURL),
+                                            leadingIndent: 16
+                                        ) {
+                                            switchSource(to: .captureHistory(subfolder: subURL))
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    .padding(14)
-                }
-            }
 
-            Divider()
-
-            // 底部操作栏：全选/清空 + 取消 + 蓝色完成按钮
-            HStack(spacing: 10) {
-                if !entries.isEmpty {
-                    Button(selectedURLs.count == entries.count ? "取消全选" : "全选") {
-                        if selectedURLs.count == entries.count {
-                            selectedURLs.removeAll()
-                        } else {
-                            selectedURLs = entries.compactMap(\.url)
+                    // 3. 已添加/已固定文件夹（下载、桌面、文稿、图片及用户自定义固定文件夹）
+                    if !state.pinnedFolderURLs.isEmpty {
+                        sidebarSectionHeader("已添加文件夹") {
+                            VStack(spacing: 2) {
+                                ForEach(state.pinnedFolderURLs, id: \.self) { url in
+                                    folderRow(
+                                        title: folderDisplayName(url),
+                                        icon: folderSystemIcon(url),
+                                        iconColor: .accentColor,
+                                        isSelected: activeSource == .pinnedFolder(url)
+                                    ) {
+                                        switchSource(to: .pinnedFolder(url))
+                                    }
+                                }
+                            }
                         }
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                }
 
-                Text(selectedURLs.isEmpty ? "点击图片勾选（默认多选）" : "已勾选 \(selectedURLs.count) 张图片")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    // 4. 当前文件夹（若不在以上列表中则单独显示）
+                    if let curURL = unaddedCurrentFolderURL {
+                        sidebarSectionHeader("当前文件夹") {
+                            folderRow(
+                                title: folderDisplayName(curURL),
+                                icon: folderSystemIcon(curURL),
+                                iconColor: .accentColor,
+                                isSelected: activeSource == .currentFolder
+                            ) {
+                                switchSource(to: .currentFolder)
+                            }
+                        }
+                    }
 
-                Spacer()
-
-                Button("取消") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button(selectedURLs.isEmpty ? "完成" : "完成（导入 \(selectedURLs.count) 张）") {
-                    let chosen = selectedURLs
-                    let mode = importAsSeparatePages
-                    dismiss()
-                    if !chosen.isEmpty {
-                        onImport(chosen, mode)
+                    // 5. 本次通过「其他文件夹…」临时浏览的外部文件夹
+                    if !customBrowsedFolders.isEmpty {
+                        sidebarSectionHeader("已浏览文件夹") {
+                            VStack(spacing: 2) {
+                                ForEach(customBrowsedFolders, id: \.self) { url in
+                                    folderRow(
+                                        title: folderDisplayName(url),
+                                        icon: "folder.fill",
+                                        iconColor: .accentColor,
+                                        isSelected: activeSource == .customFolder(url)
+                                    ) {
+                                        switchSource(to: .customFolder(url))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(selectedURLs.isEmpty)
-                .keyboardShortcut(.defaultAction)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 12)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+
+            Divider().opacity(0.45)
+
+            // 左侧底部固定「其他文件夹…」按钮
+            Button {
+                browseExternalFolder()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                    Text("其他文件夹…")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(10)
         }
-        .frame(width: 660, height: 470)
+    }
+
+    private func sidebarSectionHeader<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+            content()
+        }
+    }
+
+    private func folderRow(
+        title: String,
+        icon: String,
+        iconColor: Color,
+        isSelected: Bool,
+        leadingIndent: CGFloat = 0,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isSelected ? Color.white : iconColor)
+                    .frame(width: 18)
+                Text(title)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+            }
+            .padding(.leading, 8 + leadingIndent)
+            .padding(.trailing, 8)
+            .frame(height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isSelected ? Color.accentColor : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 文件夹切换与扫描
+
+    private func selectInitialSource() {
+        if let cur = state.currentFolderURL?.standardizedFileURL {
+            if cur == state.captureHistoryRootURL.standardizedFileURL {
+                switchSource(to: .captureHistory(subfolder: nil))
+                return
+            }
+            if let sub = state.captureHistorySubfolders.first(where: { $0.standardizedFileURL == cur }) {
+                isCaptureSubfoldersExpanded = true
+                switchSource(to: .captureHistory(subfolder: sub))
+                return
+            }
+            if let pinned = state.pinnedFolderURLs.first(where: { $0.standardizedFileURL == cur }) {
+                switchSource(to: .pinnedFolder(pinned))
+                return
+            }
+            activeSource = .currentFolder
+            displayedEntries = state.folderImageEntries
+            if displayedEntries.isEmpty {
+                loadImages(in: cur)
+            }
+            return
+        }
+        if let firstPinned = state.pinnedFolderURLs.first {
+            switchSource(to: .pinnedFolder(firstPinned))
+        } else {
+            switchSource(to: .captureHistory(subfolder: nil))
+        }
+    }
+
+    private func switchSource(to source: PDFPickerFolderSource) {
+        activeSource = source
+        switch source {
+        case .currentFolder:
+            if !state.folderImageEntries.isEmpty {
+                displayedEntries = state.folderImageEntries
+            } else if let cur = state.currentFolderURL {
+                loadImages(in: cur)
+            } else {
+                displayedEntries = []
+            }
+        case .favorites:
+            displayedEntries = state.favoriteImageURLs.map { ImageCacheService.shared.makeFastStubEntry(for: $0) }
+        case .captureHistory(let sub):
+            let target = sub ?? state.captureHistoryRootURL
+            loadImages(in: target, newestFirst: true)
+        case .pinnedFolder(let url), .customFolder(let url):
+            loadImages(in: url)
+        }
+    }
+
+    private func loadImages(in folderURL: URL, newestFirst: Bool = false) {
+        let targetSource = activeSource
+        DispatchQueue.global(qos: .userInitiated).async {
+            var scanned = ImageCacheService.shared.scanFolderEntriesFast(for: folderURL)
+                .filter { $0.mediaKind == .image && $0.url != nil }
+            if newestFirst {
+                scanned.sort { $0.captureDate > $1.captureDate }
+            }
+            DispatchQueue.main.async {
+                if self.activeSource == targetSource {
+                    self.displayedEntries = scanned
+                }
+            }
+        }
+    }
+
+    private func browseExternalFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "打开文件夹"
+        panel.message = "选择包含图片的文件夹"
+        if let cur = state.currentFolderURL {
+            panel.directoryURL = cur
+        }
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let std = folder.standardizedFileURL
+        if !customBrowsedFolders.contains(where: { $0.standardizedFileURL == std }) {
+            customBrowsedFolders.append(std)
+        }
+        switchSource(to: .customFolder(std))
+    }
+
+    private func folderDisplayName(_ url: URL) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+        let std = url.standardizedFileURL
+        if std == home.appendingPathComponent("Downloads") { return "下载" }
+        if std == home.appendingPathComponent("Desktop") { return "桌面" }
+        if std == home.appendingPathComponent("Documents") { return "文稿" }
+        if std == home.appendingPathComponent("Pictures") { return "图片" }
+        return url.lastPathComponent
+    }
+
+    private func folderSystemIcon(_ url: URL) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+        let std = url.standardizedFileURL
+        if std == home.appendingPathComponent("Downloads") { return "arrow.down.circle" }
+        if std == home.appendingPathComponent("Desktop") { return "menubar.dock.rectangle" }
+        if std == home.appendingPathComponent("Documents") { return "doc" }
+        if std == home.appendingPathComponent("Pictures") { return "photo" }
+        return "folder"
     }
 }
 
@@ -1160,7 +1521,7 @@ private struct PDFInteractivePageCanvas: View {
     @State private var draftAnnotation: AnnotationItem? = nil
     @State private var markupDragStartNorm: CGPoint? = nil
     @State private var markupFreehandPoints: [CGPoint] = []
-    @FocusState private var isInlineTextFocused: Bool
+    @State private var inlineTextMeasuredSize: CGSize = CGSize(width: 110, height: 26)
 
     private var isDrawingPageMarkup: Bool {
         state.activeTab == .markup && state.activeAnnotationTool != .select && state.activeAnnotationTool != .insertImage
@@ -1177,7 +1538,7 @@ private struct PDFInteractivePageCanvas: View {
                 .onTapGesture {
                     state.selectedImageID = nil
                     state.selectedAnnotationID = nil
-                    state.commitPendingTextAnnotation()
+                    state.commitInlineTextIfNeeded()
                 }
 
             // 2. 页边距虚线框
@@ -1238,10 +1599,13 @@ private struct PDFInteractivePageCanvas: View {
                 )
             }
 
-            // 5. 全页标注渲染层（叠加在全部图片之上，实现真正全图标注）
+            // 5. 全页标注渲染层（叠加在全部图片之上，实现真正全图标注；隐藏正在内联编辑的旧文本框）
             if !page.annotations.isEmpty || draftAnnotation != nil {
+                let visibleAnns = state.editingTextExistingID == nil
+                    ? page.annotations
+                    : page.annotations.filter { $0.id != state.editingTextExistingID }
                 PDFAnnotationsCanvasLayer(
-                    annotations: page.annotations,
+                    annotations: visibleAnns,
                     draftAnnotation: draftAnnotation
                 )
                 .frame(width: paperSize.width, height: paperSize.height)
@@ -1259,31 +1623,72 @@ private struct PDFInteractivePageCanvas: View {
                     }
             }
 
-            // 7. 原位文本标注输入框
-            if let origin = state.pendingTextAnnotationOrigin {
-                let px = CGPoint(x: origin.x * paperSize.width, y: origin.y * paperSize.height)
-                HStack(spacing: 4) {
-                    TextField("输入标注文字…", text: $state.pendingTextDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: max(12, state.textFontSizeRatio * min(paperSize.width, paperSize.height))))
-                        .foregroundStyle(Color(nsColor: state.annotationColor.nsColor))
-                        .frame(minWidth: 110, maxWidth: 240)
-                        .focused($isInlineTextFocused)
-                        .onSubmit { state.commitPendingTextAnnotation() }
-                    Button {
-                        state.commitPendingTextAnnotation()
-                    } label: {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color.accentColor)
+            // 7. 原位富文本标注输入框（与高级编辑 InlineAnnotationTextEditor 100% 同源，预览字号与提交结果严格像素一致）
+            if let origin = state.editingTextNormalizedOrigin, paperSize.width > 10, paperSize.height > 10 {
+                let drawRect = CGRect(origin: .zero, size: paperSize)
+                let viewX = origin.x * paperSize.width
+                let viewY = origin.y * paperSize.height
+                let resolvedNSFont = AnnotationRenderer.resolvedTextFont(
+                    familyName: state.textFontName,
+                    fontSize: state.textFontSize,
+                    isBold: state.textIsBold,
+                    isItalic: state.textIsItalic,
+                    in: drawRect
+                )
+                let singleLineHeight = ceil(NSLayoutManager().defaultLineHeight(for: resolvedNSFont))
+                let boxW = max(84, min(paperSize.width - 70, inlineTextMeasuredSize.width + 8))
+                let boxH = min(360, max(singleLineHeight + 4, inlineTextMeasuredSize.height))
+                let containerW = boxW + 59
+                let containerH = boxH + 6
+                let minX = CGFloat(4)
+                let maxX = max(minX, paperSize.width - containerW - 4)
+                let minY = CGFloat(4)
+                let maxY = max(minY, paperSize.height - containerH - 4)
+                let originX = max(minX, min(maxX, viewX - 8))
+                let originY = max(minY, min(maxY, viewY - 3))
+
+                HStack(alignment: .center, spacing: 6) {
+                    AutoGrowingTextView(
+                        text: $state.editingTextContent,
+                        spans: $state.editingTextSpans,
+                        selectionRange: $state.activeTextSelectionRange,
+                        familyName: state.textFontName,
+                        font: resolvedNSFont,
+                        isBold: state.textIsBold,
+                        isItalic: state.textIsItalic,
+                        textColor: state.annotationColor.nsColor,
+                        measuredSize: $inlineTextMeasuredSize,
+                        onCommit: { state.commitInlineTextIfNeeded() },
+                        onCancel: { state.cancelInlineTextEditing() }
+                    )
+                    .frame(width: boxW, height: boxH)
+
+                    HStack(spacing: 5) {
+                        Button {
+                            state.commitInlineTextIfNeeded()
+                        } label: {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(Color.green)
+                        }
+                        .buttonStyle(.plain)
+                        .help("完成文本输入 (回车完成，Shift+回车换行)")
+
+                        Button {
+                            state.cancelInlineTextEditing()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("取消（ESC，不保存）")
                     }
-                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.95)))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 1.2))
-                .position(x: min(paperSize.width - 80, max(80, px.x)), y: min(paperSize.height - 24, max(24, px.y)))
-                .onAppear { isInlineTextFocused = true }
+                .padding(.vertical, 3)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
+                .offset(x: originX, y: originY)
             }
 
             // 8. 磁吸参考线
@@ -1323,9 +1728,7 @@ private struct PDFInteractivePageCanvas: View {
         case .stepNumber:
             state.placeStepNumberAnnotation(at: norm)
         case .text:
-            state.commitPendingTextAnnotation()
-            state.pendingTextAnnotationOrigin = norm
-            state.pendingTextDraft = ""
+            state.beginInlineTextEditing(at: norm)
         case .watermark:
             state.placeWatermarkOnCurrentPage()
         default:
@@ -1503,7 +1906,6 @@ private struct PDFCanvasImageItemView: View {
             }
         }
         .frame(width: rect.width, height: rect.height)
-        .position(x: rect.midX, y: rect.midY)
         .contentShape(Rectangle())
         .allowsHitTesting(isHitTestEnabled)
         .onTapGesture {
@@ -1553,6 +1955,7 @@ private struct PDFCanvasImageItemView: View {
             Divider()
             Button("移除图片", role: .destructive) { state.selectedImageID = item.id; state.deleteSelectedImage() }
         }
+        .offset(x: rect.minX, y: rect.minY)
     }
 
     /// 独立支持：居中吸附 / 图片之间吸附 / 边距吸附
@@ -1632,7 +2035,6 @@ private struct PDFCanvasImageItemView: View {
                 .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
                 .frame(width: 22, height: 22)
                 .contentShape(Rectangle())
-                .position(pt)
                 .gesture(
                     DragGesture(minimumDistance: 1, coordinateSpace: .named("pdfPageSpace"))
                         .onChanged { value in
@@ -1656,6 +2058,7 @@ private struct PDFCanvasImageItemView: View {
                             onSnapGuidesChanged(nil, nil, false)
                         }
                 )
+                .offset(x: pt.x - 11, y: pt.y - 11)
         }
     }
 
@@ -1868,6 +2271,13 @@ private struct PDFStudioInspectorPanel: View {
 
     @State private var angleInput: String = "0.0"
     @FocusState private var isAngleFocused: Bool
+    @State private var expandedStepStyle: StepNumberStyle? = nil
+    @State private var lastExpandedStepStyle: StepNumberStyle = .outlinedCircle
+    @State private var stepNumberSeedInput: String = ""
+    @FocusState private var isStepSeedFocused: Bool
+
+    private let markupLabelWidth: CGFloat = 32
+    private let markupLabelSpacing: CGFloat = 10
 
     private let markupRowOne: [AnnotationTool] = [.select, .arrow, .doubleArrow, .line]
     private let markupRowTwo: [AnnotationTool] = [.curve, .triangle, .rectangle, .circle]
@@ -1875,16 +2285,29 @@ private struct PDFStudioInspectorPanel: View {
     private let markupRowFour: [AnnotationTool] = [.pen, .eraser]
     private let markupRowFive: [AnnotationTool] = [.text, .stepNumber, .insertImage, .mosaic]
 
-    private let presetSwatches: [RGBAColor] = [
-        RGBAColor(red: 0.96, green: 0.24, blue: 0.24, alpha: 1),
-        RGBAColor(red: 1.00, green: 0.58, blue: 0.00, alpha: 1),
-        RGBAColor(red: 1.00, green: 0.80, blue: 0.00, alpha: 1),
-        RGBAColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1),
-        RGBAColor(red: 0.00, green: 0.48, blue: 1.00, alpha: 1),
-        RGBAColor(red: 0.69, green: 0.32, blue: 0.87, alpha: 1),
-        RGBAColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1),
-        RGBAColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1)
-    ]
+    private var effectiveMarkupTool: AnnotationTool {
+        if let selected = state.selectedAnnotation {
+            switch selected.kind {
+            case .arrow: return .arrow
+            case .doubleArrow: return .doubleArrow
+            case .line: return .line
+            case .curve: return .curve
+            case .triangle: return .triangle
+            case .rectangle: return .rectangle
+            case .ellipse: return .ellipse
+            case .star: return .star
+            case .watermark: return .watermark
+            case .spotlight: return .spotlight
+            case .text: return .text
+            case .stepNumber: return .stepNumber
+            case .imageOverlay: return .insertImage
+            case .freehand, .pencil: return .pen
+            case .mosaic: return .mosaic
+            case .eraserPixel: return .eraser
+            }
+        }
+        return state.activeAnnotationTool == .crop ? .arrow : state.activeAnnotationTool
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2058,9 +2481,19 @@ private struct PDFStudioInspectorPanel: View {
         }
     }
 
+    private func markupSettingRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: markupLabelSpacing) {
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .frame(width: markupLabelWidth, alignment: .leading)
+            content()
+        }
+    }
+
     @ViewBuilder
     private var markupToolSettingsCard: some View {
-        switch state.activeAnnotationTool {
+        switch effectiveMarkupTool {
         case .arrow, .doubleArrow, .line, .curve, .pen, .pencil:
             sectionCard(title: "线条与画笔样式") {
                 VStack(alignment: .leading, spacing: 10) {
@@ -2076,180 +2509,926 @@ private struct PDFStudioInspectorPanel: View {
                     markupColorPickerRow
                     markupStrokeWidthRow
                     markupLineStyleRow
-                    Divider().opacity(0.32)
-                    Toggle("填充图形", isOn: $state.annotationFillShape)
+                    Divider().opacity(0.35)
+                    markupSettingRow("填充") {
+                        Toggle(
+                            "填充图形",
+                            isOn: Binding(
+                                get: { state.selectedAnnotation?.isShapeFilled ?? state.annotationFillShape },
+                                set: { state.setAnnotationFillShape($0) }
+                            )
+                        )
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                        .font(.system(size: 11.5))
-                    sliderSettingRow("透明", value: $state.annotationOpacity, range: 0.1...1.0, suffix: "%", scale: 100)
-                    if state.activeAnnotationTool == .rectangle {
-                        sliderSettingRow("圆角", value: $state.rectangleCornerRadiusRatio, range: 0...0.45, suffix: "%", scale: 100)
+                        .font(.system(size: 11.5, weight: .medium))
+                        Spacer(minLength: 0)
+                    }
+
+                    markupSettingRow("透明") {
+                        Slider(
+                            value: Binding(
+                                get: { state.selectedAnnotation?.opacity ?? state.annotationOpacity },
+                                set: { state.setAnnotationOpacity($0) }
+                            ),
+                            in: 0.1...1.0,
+                            onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                        )
+                        .controlSize(.small)
+                        Text("\(Int(round((state.selectedAnnotation?.opacity ?? state.annotationOpacity) * 100)))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+
+                    if effectiveMarkupTool == .rectangle {
+                        let radiusVal: CGFloat = {
+                            if let sel = state.selectedAnnotation, case .rectangle = sel.kind {
+                                return sel.cornerRadiusRatio
+                            }
+                            return state.rectangleCornerRadiusRatio
+                        }()
+                        markupSettingRow("圆角") {
+                            Slider(
+                                value: Binding(
+                                    get: { Double(radiusVal) },
+                                    set: { state.setRectangleCornerRadiusRatio(CGFloat($0), recordUndo: false) }
+                                ),
+                                in: 0.0...0.5,
+                                onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                            )
+                            .controlSize(.small)
+                            Text("\(Int(round(radiusVal * 200)))%")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, alignment: .trailing)
+                        }
                     }
                 }
             }
 
         case .watermark:
-            sectionCard(title: "页面水印") {
-                VStack(alignment: .leading, spacing: 9) {
-                    TextField("水印内容", text: $state.watermarkText)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12))
-                    Picker("样式", selection: $state.watermarkStyle) {
-                        ForEach(WatermarkStyle.allCases) { s in
-                            Text(s.rawValue).tag(s)
+            let curStyle = state.selectedAnnotation?.watermarkAttributes?.style ?? state.watermarkStyle
+            let curText = state.selectedAnnotation?.watermarkAttributes?.text ?? state.watermarkText
+            let curSize = state.selectedAnnotation?.watermarkAttributes?.sizeRatio ?? state.watermarkSizeRatio
+            let curRot = state.selectedAnnotation?.watermarkAttributes?.rotationDegrees ?? state.watermarkRotationDegrees
+            let curOpacity = state.selectedAnnotation?.opacity ?? state.watermarkOpacity
+            let curDensity = state.selectedAnnotation?.watermarkAttributes?.density ?? state.watermarkDensity
+
+            sectionCard(title: "水印设置（Snapzy 样式）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    markupSettingRow("样式") {
+                        HStack(spacing: 4) {
+                            ForEach(WatermarkStyle.allCases) { st in
+                                let active = curStyle == st
+                                Button {
+                                    state.setWatermarkStyle(st)
+                                } label: {
+                                    Text(st.rawValue)
+                                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                        .foregroundStyle(active ? Color.accentColor : Color.primary)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 24)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    markupColorPickerRow
-                    sliderSettingRow("字号", value: $state.watermarkSizeRatio, range: 0.015...0.09, suffix: "", scale: 1000)
-                    sliderSettingRow("透明", value: $state.watermarkOpacity, range: 0.08...1.0, suffix: "%", scale: 100)
-                    sliderSettingRow("密度", value: $state.watermarkDensity, range: 0.5...2.2, suffix: "×", scale: 1, decimals: 1)
-                    Button {
-                        state.placeWatermarkOnCurrentPage()
-                    } label: {
-                        Text("添加水印到此页")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 28)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor))
+
+                    markupSettingRow("文本") {
+                        TextField(
+                            "输入水印文字",
+                            text: Binding(
+                                get: { curText },
+                                set: { state.setWatermarkText($0, recordUndo: false) }
+                            )
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.plain)
+
+                    markupColorPickerRow
+
+                    markupSettingRow("大小") {
+                        Slider(
+                            value: Binding(
+                                get: { Double(curSize) },
+                                set: { state.setWatermarkSizeRatio(CGFloat($0), recordUndo: false) }
+                            ),
+                            in: 0.016...0.10,
+                            onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                        )
+                        .controlSize(.small)
+                        Text("\(Int(round(curSize * 1000)))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+
+                    markupSettingRow("旋转") {
+                        Slider(
+                            value: Binding(
+                                get: { curRot },
+                                set: { state.setWatermarkRotationDegrees($0, recordUndo: false) }
+                            ),
+                            in: -90.0...90.0,
+                            onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                        )
+                        .controlSize(.small)
+                        Text("\(Int(round(curRot)))°")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+
+                    markupSettingRow("不透") {
+                        Slider(
+                            value: Binding(
+                                get: { Double(curOpacity) },
+                                set: { state.setWatermarkOpacity(CGFloat($0), recordUndo: false) }
+                            ),
+                            in: 0.05...1.0,
+                            onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                        )
+                        .controlSize(.small)
+                        Text("\(Int(round(curOpacity * 100)))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+
+                    if curStyle == .tiled {
+                        markupSettingRow("密度") {
+                            Slider(
+                                value: Binding(
+                                    get: { Double(curDensity) },
+                                    set: { state.setWatermarkDensity(CGFloat($0), recordUndo: false) }
+                                ),
+                                in: 0.4...2.2,
+                                onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                            )
+                            .controlSize(.small)
+                            Text("\(Int(round(curDensity * 100)))%")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                    }
+
+                    if state.selectedAnnotation?.watermarkAttributes == nil {
+                        Button {
+                            state.placeWatermarkOnCurrentPage()
+                        } label: {
+                            Label("添加水印到画布", systemImage: "seal")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 28)
+                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
 
         case .spotlight:
-            sectionCard(title: "聚光灯样式") {
-                VStack(alignment: .leading, spacing: 9) {
-                    sliderSettingRow("暗度", value: $state.spotlightDarkness, range: 0.15...0.9, suffix: "%", scale: 100)
-                    sliderSettingRow("圆角", value: $state.spotlightCornerRadiusRatio, range: 0...0.35, suffix: "%", scale: 100)
-                }
-            }
+            let curDark = state.selectedAnnotation?.spotlightAttributes?.darkness ?? state.spotlightDarkness
+            let curCR = state.selectedAnnotation?.spotlightAttributes?.cornerRadiusRatio ?? state.spotlightCornerRadiusRatio
 
-        case .mosaic:
-            sectionCard(title: "马赛克样式") {
-                VStack(alignment: .leading, spacing: 9) {
-                    Picker("类型", selection: $state.mosaicStyle) {
-                        ForEach(MosaicStyle.allCases) { s in
-                            Text(s.title).tag(s)
-                        }
+            sectionCard(title: "聚光灯设置（拖拽框选聚焦区）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    markupSettingRow("暗度") {
+                        Slider(
+                            value: Binding(
+                                get: { Double(curDark) },
+                                set: { state.setSpotlightDarkness(CGFloat($0), recordUndo: false) }
+                            ),
+                            in: 0.15...0.90,
+                            onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                        )
+                        .controlSize(.small)
+                        Text("\(Int(round(curDark * 100)))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
                     }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    sliderSettingRow("粒度", value: $state.mosaicPixelScaleRatio, range: 0.008...0.06, suffix: "", scale: 1000)
-                }
-            }
 
-        case .eraser:
-            sectionCard(title: "橡皮擦") {
-                VStack(alignment: .leading, spacing: 9) {
-                    Picker("模式", selection: $state.eraserMode) {
-                        ForEach(EraserMode.allCases) { m in
-                            Text(m.rawValue).tag(m)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    if state.eraserMode == .pixel {
-                        sliderSettingRow("尺寸", value: $state.eraserWidthRatio, range: 0.01...0.08, suffix: "", scale: 1000)
+                    markupSettingRow("圆角") {
+                        Slider(
+                            value: Binding(
+                                get: { Double(curCR) },
+                                set: { state.setSpotlightCornerRadiusRatio(CGFloat($0), recordUndo: false) }
+                            ),
+                            in: 0.0...0.50,
+                            onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                        )
+                        .controlSize(.small)
+                        Text("\(Int(round(curCR * 200)))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
                     }
                 }
             }
 
         case .text:
-            sectionCard(title: "文本标注（点击页面放置文字）") {
-                VStack(alignment: .leading, spacing: 9) {
-                    markupColorPickerRow
-                    sliderSettingRow("字号", value: $state.textFontSizeRatio, range: 0.016...0.09, suffix: "", scale: 1000)
-                    HStack(spacing: 6) {
-                        Toggle("粗体", isOn: $state.textIsBold).toggleStyle(.button).controlSize(.small)
-                        Toggle("斜体", isOn: $state.textIsItalic).toggleStyle(.button).controlSize(.small)
-                        Toggle("底色", isOn: $state.textHasBackground).toggleStyle(.button).controlSize(.small)
-                    }
-                }
-            }
+            pdfTextMarkupSectionCard
 
         case .stepNumber:
-            sectionCard(title: "步骤序号（点击页面放置）") {
-                VStack(alignment: .leading, spacing: 9) {
-                    markupColorPickerRow
-                    HStack {
-                        Text("下一个序号")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Stepper("\(state.nextStepNumber)", value: $state.nextStepNumber, in: 1...99)
-                            .controlSize(.small)
+            pdfStepNumberSectionCard
+
+        case .insertImage:
+            sectionCard(title: "插入图片") {
+                markupSettingRow("图像") {
+                    Button(action: onRequestInAppInsertPicker) {
+                        Label("选择图片插入…", systemImage: "photo.badge.plus")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .frame(maxWidth: .infinity)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+        case .mosaic:
+            sectionCard(title: "马赛克类型与颗粒大小") {
+                VStack(alignment: .leading, spacing: 10) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 2), spacing: 6) {
+                        ForEach(MosaicStyle.allCases) { style in
+                            let active = state.mosaicStyle == style
+                            Button {
+                                state.mosaicStyle = style
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: style.iconName)
+                                        .font(.system(size: 13))
+                                    Text(style.title)
+                                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                }
+                                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    markupStrokeWidthRow
+                }
+            }
+
+        case .eraser:
+            sectionCard(title: "橡皮擦设置（仅擦除画笔笔迹）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        ForEach(EraserMode.allCases) { mode in
+                            let active = state.eraserMode == mode
+                            Button {
+                                state.eraserMode = mode
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: mode.iconName)
+                                        .font(.system(size: 12))
+                                    Text(mode.rawValue)
+                                        .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                }
+                                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 28)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    markupSettingRow("大小") {
+                        HoverHighlightDotButton(dotSize: 5, helpText: "减小橡皮擦") {
+                            state.stepEraserWidth(delta: -0.002)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { state.eraserWidthRatio },
+                                set: { state.setEraserWidth($0) }
+                            ),
+                            in: 0.003...0.030
+                        )
+                        .controlSize(.small)
+                        HoverHighlightDotButton(dotSize: 10, helpText: "增大橡皮擦") {
+                            state.stepEraserWidth(delta: 0.002)
+                        }
                     }
                 }
             }
 
-        default:
-            EmptyView()
+        case .select, .crop:
+            sectionCard(title: "提示") {
+                Text("点击画布中的图片即可选中、拖拽与缩放；点击空白处取消选中，按 Delete 删除。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    private var markupColorPickerRow: some View {
-        HStack(spacing: 6) {
-            ForEach(Array(presetSwatches.enumerated()), id: \.offset) { _, swatch in
-                let isSelected = state.annotationColor.isApproximatelyEqual(to: swatch, tolerance: 0.03)
-                Button {
-                    state.annotationColor = swatch
-                } label: {
-                    Circle()
-                        .fill(Color(nsColor: swatch.nsColor))
-                        .frame(width: 20, height: 20)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.2), lineWidth: isSelected ? 2.2 : 0.8)
-                        )
+    private func markupFontPickerDropdown(
+        currentFontName: String,
+        onSelect: @escaping (String) -> Void
+    ) -> some View {
+        HoverDropdownControl {
+            HStack(spacing: 4) {
+                Text(currentFontName)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+            )
+        } popoverContent: { close in
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(AppViewModel.availableSystemFonts, id: \.self) { family in
+                        let selected = currentFontName == family
+                        Button {
+                            onSelect(family)
+                            close()
+                        } label: {
+                            HStack {
+                                Text(family)
+                                    .font(.custom(family, size: 12.5))
+                                    .lineLimit(1)
+                                Spacer()
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(8)
+            }
+            .frame(width: 220, height: 260)
+        }
+    }
+
+    private var pdfStepNumberSectionCard: some View {
+        let activeStyle = state.selectedAnnotation?.stepNumberAttributes?.style ?? state.stepNumberStyle
+        let activeColor = state.selectedAnnotation?.color ?? state.annotationColor
+        let activeFont = state.selectedAnnotation?.stepNumberAttributes?.fontName ?? state.stepNumberFontName
+        let activeSize = state.selectedAnnotation?.stepNumberAttributes?.sizeRatio ?? state.stepNumberSizeRatio
+        let displayNum = state.pendingManualStepNumber ?? state.nextStepNumber
+
+        return sectionCard(title: "序号样式与大小") {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 0) {
+                    markupSettingRow("类型") {
+                        HStack(spacing: 4) {
+                            ForEach(StepNumberStyle.allCases, id: \.rawValue) { style in
+                                let isSelected = activeStyle == style
+                                let isExpanded = expandedStepStyle == style
+                                HStack(spacing: 1) {
+                                    Button {
+                                        state.selectStepNumberTool(style: style)
+                                    } label: {
+                                        StepNumberBadgePreview(
+                                            number: isSelected ? displayNum : 1,
+                                            style: style,
+                                            rgbaColor: activeColor,
+                                            fontName: activeFont,
+                                            size: 18
+                                        )
+                                        .frame(width: 24, height: 24)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("\(style.title)（点击后连续点击页面递增添加）")
+
+                                    Button {
+                                        lastExpandedStepStyle = style
+                                        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+                                            expandedStepStyle = isExpanded ? nil : style
+                                            if !isExpanded {
+                                                state.selectStepNumberTool(style: style)
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                            .foregroundStyle(isExpanded ? Color.accentColor : .secondary)
+                                            .frame(width: 14, height: 24)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("展开单独添加\(style.title)")
+                                }
+                                .padding(.horizontal, 3)
+                                .frame(height: 26)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(isSelected ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12), lineWidth: 0.9)
+                                        )
+                                )
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+
+                    let isPanelExpanded = expandedStepStyle != nil
+                    let displayStyle = expandedStepStyle ?? lastExpandedStepStyle
+                    let generatedNumbers: [Int] = {
+                        let trimmed = stepNumberSeedInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let seed = Int(trimmed), seed >= 0 {
+                            let start = max(0, seed - 6)
+                            return Array(start...(start + 11))
+                        }
+                        return Array(0...10)
+                    }()
+
+                    AccordionRevealLayout(progress: isPanelExpanded ? 1 : 0) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "number")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                TextField("输入数字 (如 211 生成 205–216)", text: $stepNumberSeedInput)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .focused($isStepSeedFocused)
+                                if !stepNumberSeedInput.isEmpty {
+                                    Button {
+                                        stepNumberSeedInput = ""
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 4), spacing: 5) {
+                                ForEach(generatedNumbers, id: \.self) { num in
+                                    let isPicked = activeStyle == displayStyle && state.pendingManualStepNumber == num
+                                    Button {
+                                        state.selectStepNumberTool(style: displayStyle, specificNumber: num)
+                                    } label: {
+                                        StepNumberBadgePreview(
+                                            number: num,
+                                            style: displayStyle,
+                                            rgbaColor: activeColor,
+                                            fontName: activeFont,
+                                            size: 22,
+                                            expandsWidthForWideText: true
+                                        )
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 30)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .fill(isPicked ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(isPicked ? Color.accentColor : Color.clear, lineWidth: 1.2)
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.04)))
+                        .padding(.top, 8)
+                    }
+                    .opacity(isPanelExpanded ? 1 : 0)
+                    .clipped()
+                    .allowsHitTesting(isPanelExpanded)
+                }
+
+                markupSettingRow("字体") {
+                    markupFontPickerDropdown(currentFontName: activeFont) { family in
+                        state.setStepNumberFontName(family)
+                    }
+                }
+
+                markupColorPickerRow
+
+                markupSettingRow("大小") {
+                    let currentDisplaySize = activeSize * 1000.0
+                    let presets = AppViewModel.commonFontSizes.filter { $0 >= 14 && $0 <= 80 }
+                    HStack(spacing: 5) {
+                        HoverDropdownControl {
+                            HStack(spacing: 4) {
+                                Text("\(Int(round(currentDisplaySize)))")
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        } popoverContent: { close in
+                            VStack(spacing: 2) {
+                                ForEach(presets, id: \.self) { sz in
+                                    Button {
+                                        state.setStepNumberSizeRatio(sz / 1000.0)
+                                        close()
+                                    } label: {
+                                        HStack {
+                                            Text("\(Int(sz))")
+                                                .font(.system(size: 12, design: .monospaced))
+                                            Spacer()
+                                            if Int(round(currentDisplaySize)) == Int(sz) {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .foregroundStyle(Color.accentColor)
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(8)
+                            .frame(width: 96)
+                        }
+
+                        Button {
+                            state.stepStepNumberSizeRatio(delta: -0.002)
+                        } label: {
+                            Text("A-")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 28, height: 26)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("减小序号大小")
+
+                        Button {
+                            state.stepStepNumberSizeRatio(delta: 0.002)
+                        } label: {
+                            Text("A+")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 28, height: 26)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("增大序号大小")
+
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+    }
+
+    private var pdfTextMarkupSectionCard: some View {
+        let currentFontName = state.selectedAnnotation?.textAttributes?.fontName ?? state.textFontName
+        let currentFontSize = state.selectedAnnotation?.textAttributes?.fontSize ?? state.textFontSize
+        let currentBold = state.selectedAnnotation?.textAttributes?.isBold ?? state.textIsBold
+        let currentItalic = state.selectedAnnotation?.textAttributes?.isItalic ?? state.textIsItalic
+        let flags = state.activeRichStyleFlags()
+
+        return sectionCard(title: "文本排版样式") {
+            VStack(alignment: .leading, spacing: 9) {
+                markupColorPickerRow
+
+                markupSettingRow("字体") {
+                    markupFontPickerDropdown(currentFontName: currentFontName) { family in
+                        state.setTextFontName(family)
+                    }
+                }
+
+                markupSettingRow("字号") {
+                    HStack(spacing: 5) {
+                        HoverDropdownControl {
+                            HStack(spacing: 4) {
+                                Text("\(Int(round(currentFontSize)))")
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        } popoverContent: { close in
+                            VStack(spacing: 2) {
+                                ForEach(AppViewModel.commonFontSizes, id: \.self) { sz in
+                                    Button {
+                                        state.setTextFontSize(sz)
+                                        close()
+                                    } label: {
+                                        HStack {
+                                            Text("\(Int(sz))")
+                                                .font(.system(size: 12, design: .monospaced))
+                                            Spacer()
+                                            if Int(round(currentFontSize)) == Int(sz) {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .foregroundStyle(Color.accentColor)
+                                            }
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(8)
+                            .frame(width: 96)
+                        }
+
+                        Button {
+                            state.stepTextFontSize(delta: -2)
+                        } label: {
+                            Text("A-")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 28, height: 26)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("减小字号")
+
+                        Button {
+                            state.stepTextFontSize(delta: 2)
+                        } label: {
+                            Text("A+")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(width: 28, height: 26)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("增大字号")
+
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                // 加粗 / 斜体 / 下划线 / 删除线 / 上标 / 下标（与高级编辑 100% 一致）
+                markupSettingRow("样式") {
+                    HStack(spacing: 4) {
+                        richStyleButton(isActive: flags.bold, help: "加粗（可仅选中部分文字）") {
+                            state.applyRichTextFormatAction(.bold)
+                        } label: {
+                            Image(systemName: "bold").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        richStyleButton(isActive: flags.italic, help: "斜体（可仅选中部分文字）") {
+                            state.applyRichTextFormatAction(.italic)
+                        } label: {
+                            Image(systemName: "italic").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        richStyleButton(isActive: flags.underline, help: "下划线（可仅选中部分文字）") {
+                            state.applyRichTextFormatAction(.underline)
+                        } label: {
+                            Image(systemName: "underline").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        richStyleButton(isActive: flags.strikethrough, help: "删除线（可仅选中部分文字）") {
+                            state.applyRichTextFormatAction(.strikethrough)
+                        } label: {
+                            Image(systemName: "strikethrough").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        richStyleButton(isActive: flags.script == .superscript, help: "上角标（选中字母或数字可设为上标）") {
+                            state.applyRichTextFormatAction(.superscript)
+                        } label: {
+                            Text("x²").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        richStyleButton(isActive: flags.script == .subscriptText, help: "下角标（选中字母或数字可设为下标）") {
+                            state.applyRichTextFormatAction(.subscriptText)
+                        } label: {
+                            Text("x₂").font(.system(size: 11.5, weight: .semibold))
+                        }
+                    }
+                }
+
+                Divider().opacity(0.32)
+
+                markupSettingRow("内容") {
+                    if state.hasActiveSyncedText {
+                        RichSyncTextEditor(
+                            text: Binding(
+                                get: { state.syncedTextContent },
+                                set: { state.updateSyncedText(content: $0, spans: state.syncedTextSpans, recordUndo: false) }
+                            ),
+                            spans: Binding(
+                                get: { state.syncedTextSpans },
+                                set: { state.updateSyncedText(content: state.syncedTextContent, spans: $0, recordUndo: false) }
+                            ),
+                            selectionRange: $state.activeTextSelectionRange,
+                            familyName: currentFontName,
+                            baseBold: currentBold,
+                            baseItalic: currentItalic,
+                            onSyncContentAndSpans: { newText, newSpans in
+                                state.updateSyncedText(content: newText, spans: newSpans, recordUndo: false)
+                            },
+                            onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+                        )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 68)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.primary.opacity(0.055))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8)
+                                )
+                        )
+                    } else {
+                        Text("点击画布新建文本或选中已有文本框后，可在此同步编辑并框选局部设上下角标")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.14), style: StrokeStyle(lineWidth: 0.8, dash: [4, 3]))
+                            )
+                    }
+                }
+            }
+        }
+    }
+
+    private func richStyleButton<Label: View>(
+        isActive: Bool,
+        help: String,
+        action: @escaping () -> Void,
+        @ViewBuilder label: () -> Label
+    ) -> some View {
+        Button(action: action) {
+            label()
+                .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                .frame(width: 29, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(isActive ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 0.9)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+
+    private var markupColorPickerRow: some View {
+        let activeColor = state.selectedAnnotation?.color ?? state.annotationColor
+        let matchesQuickFive = RGBAColor.commonFivePresets.contains { activeColor.isApproximatelyEqual(to: $0.color) }
+        return markupSettingRow("颜色") {
+            HStack(spacing: 4) {
+                ForEach(RGBAColor.commonFivePresets, id: \.name) { preset in
+                    let isSelected = activeColor.isApproximatelyEqual(to: preset.color)
+                    Button {
+                        state.setAnnotationColor(preset.color)
+                    } label: {
+                        ZStack {
+                            if isSelected {
+                                Circle()
+                                    .stroke(Color.accentColor, lineWidth: 1.5)
+                                    .frame(width: 18, height: 18)
+                            }
+                            Circle()
+                                .fill(Color(nsColor: preset.color.nsColor))
+                                .frame(width: 14, height: 14)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.black.opacity(0.18), lineWidth: 0.5)
+                                )
+                        }
+                        .frame(width: 20, height: 20)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(preset.name)
+                }
+
+                Spacer(minLength: 2)
+
+                HoverDropdownControl {
+                    HStack(spacing: 2) {
+                        ZStack {
+                            Circle()
+                                .strokeBorder(
+                                    AngularGradient(colors: [.red, .orange, .yellow, .green, .blue, .purple, .red], center: .center),
+                                    lineWidth: 2.2
+                                )
+                                .frame(width: 15, height: 15)
+                            Circle()
+                                .fill(matchesQuickFive ? Color.clear : Color(nsColor: activeColor.nsColor))
+                                .frame(width: 9, height: 9)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 5)
+                    .frame(height: 24)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                } popoverContent: { close in
+                    MacNativeColorPopoverContent(
+                        activeColor: activeColor,
+                        onSelectColor: { color in
+                            state.setAnnotationColor(color)
+                            close()
+                        },
+                        onOpenSystemColorPanel: {
+                            close()
+                            DispatchQueue.main.async {
+                                state.openSystemColorPanelForMarkup()
+                            }
+                        }
+                    )
+                }
+                .help("更多颜色")
             }
         }
     }
 
     private var markupStrokeWidthRow: some View {
-        sliderSettingRow("粗细", value: $state.annotationLineWidthRatio, range: 0.002...0.025, suffix: "", scale: 1000)
+        markupSettingRow("粗细") {
+            HoverHighlightDotButton(dotSize: 5, helpText: "减小粗细") {
+                state.stepAnnotationLineWidth(delta: -0.0015)
+            }
+            Slider(
+                value: Binding(
+                    get: { state.selectedAnnotation?.lineWidthRatio ?? state.annotationLineWidthRatio },
+                    set: { state.setAnnotationLineWidth($0) }
+                ),
+                in: 0.002...0.018,
+                onEditingChanged: { state.handleContinuousEditChanged(isEditing: $0) }
+            )
+            .controlSize(.small)
+            HoverHighlightDotButton(dotSize: 10, helpText: "增大粗细") {
+                state.stepAnnotationLineWidth(delta: 0.0015)
+            }
+        }
     }
 
     private var markupLineStyleRow: some View {
-        Picker("线型", selection: $state.annotationLineStyle) {
-            ForEach(AnnotationLineStyle.allCases) { s in
-                Text(s.title).tag(s)
+        let currentStyle = state.selectedAnnotation?.lineStyle ?? state.annotationLineStyle
+        return markupSettingRow("线型") {
+            HStack(spacing: 4) {
+                ForEach(AnnotationLineStyle.allCases) { style in
+                    let active = currentStyle == style
+                    Button {
+                        state.setAnnotationLineStyle(style)
+                    } label: {
+                        LineSamplePreview(style: style, width: 30)
+                            .padding(.horizontal, 5)
+                            .frame(height: 24)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(active ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(style.title)
+                }
+                Spacer(minLength: 0)
             }
-        }
-        .pickerStyle(.segmented)
-        .controlSize(.small)
-    }
-
-    private func sliderSettingRow(
-        _ title: String,
-        value: Binding<CGFloat>,
-        range: ClosedRange<CGFloat>,
-        suffix: String,
-        scale: Double,
-        decimals: Int = 0
-    ) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .frame(width: 30, alignment: .leading)
-            Slider(
-                value: Binding(
-                    get: { Double(value.wrappedValue) },
-                    set: { value.wrappedValue = CGFloat($0) }
-                ),
-                in: Double(range.lowerBound)...Double(range.upperBound)
-            )
-            .controlSize(.small)
-            let display = Double(value.wrappedValue) * scale
-            Text(decimals == 0 ? "\(Int(display.rounded()))\(suffix)" : String(format: "%.\(decimals)f%@", display, suffix))
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .trailing)
         }
     }
 
@@ -2591,6 +3770,24 @@ private struct PDFStudioInspectorPanel: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+            }
+
+            // 3.5 智能吸附选项（独立控制：居中吸附 / 图片之间吸附 / 边距吸附）
+            sectionCard(title: "智能吸附") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("居中吸附", isOn: $state.snapToCenter)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.system(size: 11.5))
+                    Toggle("图片之间吸附", isOn: $state.snapBetweenImages)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.system(size: 11.5))
+                    Toggle("边距吸附", isOn: $state.snapToMargins)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .font(.system(size: 11.5))
                 }
             }
 

@@ -4975,6 +4975,17 @@ final class AppViewModel: ObservableObject {
         isEditButtonHighlighted = false
         clearLiveTextOCR()
 
+        refreshCaptureHistorySubfolders()
+        let pinnedURLs: [URL] = sidebarAddedEntries.compactMap { entry in
+            if case .folder(let u) = entry { return u }
+            return nil
+        }
+        let favURLs: [URL] = favoriteIDs.compactMap { path -> URL? in
+            let u = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: u.path), !SupportedImages.isVideo(u) else { return nil }
+            return u
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+
         let title = currentEntry?.title ?? "Plane-图像"
         let studio = PDFStudioState(
             initialImage: baseCG,
@@ -4982,6 +4993,11 @@ final class AppViewModel: ObservableObject {
             sourceURL: currentEntry?.url,
             currentFolderURL: currentFolderURL,
             folderImageEntries: entries,
+            pinnedFolderURLs: pinnedURLs,
+            favoriteImageURLs: favURLs,
+            captureHistoryRootURL: CapturePreferences.shared.saveDirectoryURL(for: .screenshot),
+            captureHistorySubfolders: captureHistorySubfolders,
+            isPhotosSidebarVisible: isPhotosSidebarVisible,
             initialEditState: editState,
             defaultPreset: defaultPreset
         )

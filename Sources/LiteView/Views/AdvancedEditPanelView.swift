@@ -3601,7 +3601,7 @@ private struct InteractiveLevelsGraphView: View {
 
 // MARK: - E. 高级编辑内嵌同步富文本输入框（支持局部选中文字并应用加粗/斜体/下划线/删除线/上标/下标）
 
-private struct RichSyncTextEditor: NSViewRepresentable {
+struct RichSyncTextEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var spans: [TextStyleSpan]
     @Binding var selectionRange: NSRange

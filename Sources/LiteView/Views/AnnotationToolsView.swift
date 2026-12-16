@@ -2159,7 +2159,7 @@ struct InlineAnnotationTextEditor: View {
     }
 }
 
-private struct AutoGrowingTextView: NSViewRepresentable {
+struct AutoGrowingTextView: NSViewRepresentable {
     @Binding var text: String
     @Binding var spans: [TextStyleSpan]
     @Binding var selectionRange: NSRange
