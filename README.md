@@ -20,6 +20,7 @@
     <a href="#默认全局快捷键">快捷键</a> ·
     <a href="#构建与打包">构建与打包</a> ·
     <a href="https://nolinreid1999.github.io/Plane/">项目官网</a> ·
+    <a href="https://noliverse.nolinreid.workers.dev">Noliverse</a> ·
     <a href="https://nolinreid1999.github.io/Plane/privacy.html">隐私政策</a> ·
     <a href="./DEVELOPMENT.md">开发手册</a>
   </p>
