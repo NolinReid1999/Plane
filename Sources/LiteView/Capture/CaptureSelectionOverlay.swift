@@ -134,6 +134,13 @@ final class CaptureSelectionCoordinator {
             return
         }
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let mouseLocation = NSEvent.mouseLocation
+        var keyPanel: SelectionOverlayPanel?
+
         for screen in screens {
             guard let displayID = screen.cgDisplayID else { continue }
             let snapshot = frozenSnapshots[displayID]
@@ -148,16 +155,22 @@ final class CaptureSelectionCoordinator {
             )
             panel.overlayView.delegate = self
             panels.append(panel)
-            panel.makeKeyAndOrderFront(nil)
+            panel.orderFrontRegardless()
+            if screen.frame.contains(mouseLocation) {
+                keyPanel = panel
+            }
         }
-        NSApp.activate(ignoringOtherApps: true)
+        (keyPanel ?? panels.first)?.makeKey()
     }
 
     private func finishWithOutcome(_ outcome: OverlaySelectionOutcome) {
         let snapshots = frozenSnapshots
         let cb = onComplete
-        cancel(silent: true)
+        onComplete = nil
+        onCancel = nil
+        // 先回调（截图标注会在 .screenSaver + 1 无动画无缝覆盖选区面板），再销毁选区面板，彻底消除交接跳动与闪白
         cb?(outcome, snapshots)
+        cancel(silent: true)
         LiteViewMemoryReclaimer.scheduleDeepReclaim()
     }
 
@@ -362,16 +375,21 @@ final class SelectionOverlayPanel: NSPanel {
         )
 
         level = .screenSaver
-        isOpaque = false
+        isOpaque = (snapshot != nil)
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none
         // Stay invisible to screen capture & live recording if unfrozen!
         sharingType = .none
         acceptsMouseMovedEvents = true
         ignoresMouseEvents = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         contentView = overlayView
         setFrame(screen.frame, display: true)
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
     }
 
     override var canBecomeKey: Bool { true }
@@ -511,6 +529,7 @@ final class SelectionOverlayView: NSView {
         guard let rootLayer = self.layer else { return }
 
         backdropLayer.frame = bounds
+        backdropLayer.contentsScale = backingScale
         backdropLayer.contentsGravity = .resize
         backdropLayer.magnificationFilter = .nearest
         backdropLayer.contents = snapshot?.image
@@ -1593,7 +1612,11 @@ final class ScreenshotQuickAnnotationCoordinator {
         self.activeScreen = screen
         self.onFinish = onFinish
 
-        // 1. 在所有屏幕上保持暗色遮罩与选区镂空背景
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        // 1. 在所有屏幕上保持暗色遮罩与选区镂空背景（置于 .screenSaver + 1，无缝接管选区面板）
         for scr in NSScreen.screens {
             guard let did = scr.cgDisplayID else { continue }
             let snap = snapshots[did]
@@ -1617,7 +1640,8 @@ final class ScreenshotQuickAnnotationCoordinator {
                 self?.refreshMovedSelectionImageIfNeeded(newRect)
             }
         )
-        cPanel.makeKeyAndOrderFront(nil)
+        cPanel.orderFrontRegardless()
+        cPanel.makeKey()
         canvasPanel = cPanel
 
         // 3. 创建双行右对齐工具与调整栏（优先放选区上侧，空间不足自动切下侧）
@@ -1648,7 +1672,6 @@ final class ScreenshotQuickAnnotationCoordinator {
         aPanel.orderFrontRegardless()
 
         installKeyboardShortcuts()
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     func dismiss(silent: Bool = false) {
@@ -1863,15 +1886,20 @@ private final class QuickAnnotationBackdropPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue)
-        isOpaque = false
+        level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        isOpaque = (snapshot != nil)
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none
         sharingType = .none
         ignoresMouseEvents = false
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         contentView = backdropView
         setFrame(screen.frame, display: true)
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
     }
 
     func updateSelectionGlobalRect(_ rect: CGRect) {
@@ -1911,6 +1939,7 @@ private final class QuickAnnotationBackdropNSView: NSView {
     private func setupLayers() {
         guard let root = self.layer else { return }
         backdropLayer.frame = bounds
+        backdropLayer.contentsScale = snapshot?.scaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         backdropLayer.contentsGravity = .resize
         backdropLayer.magnificationFilter = .nearest
         backdropLayer.contents = snapshot?.image
@@ -1980,13 +2009,16 @@ private final class QuickAnnotationCanvasPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none
         sharingType = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
         let hosting = NSHostingView(
             rootView: QuickAnnotationCanvasOverlayRoot(
                 screenFrame: screen.frame,
@@ -1995,12 +2027,20 @@ private final class QuickAnnotationCanvasPanel: NSPanel {
                 onSelectionMoveFinished: onSelectionMoveFinished
             )
         )
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.sizingOptions = []
         hosting.frame = container.bounds
         hosting.autoresizingMask = [.width, .height]
         container.addSubview(hosting)
         contentView = container
-        setFrame(screen.frame, display: true)
+        setFrame(screen.frame, display: false)
+        hosting.layoutSubtreeIfNeeded()
+        displayIfNeeded()
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
     }
 
     override var canBecomeKey: Bool { true }
@@ -2426,12 +2466,13 @@ private final class QuickAnnotationToolbarPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
+        level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 3)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none
         sharingType = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         let hosting = NSHostingView(
             rootView: QuickAnnotationFloatingBarsView(
                 screenFrame: screenFrame,
@@ -2440,9 +2481,12 @@ private final class QuickAnnotationToolbarPanel: NSPanel {
                 onSelectionMoveFinished: onSelectionMoveFinished
             )
         )
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         // 禁止 NSHostingView 在内部子视图（如「填充 100% ▾」）变宽时反向撑大 NSPanel 导致右边缘右移
         hosting.sizingOptions = []
         contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
     }
 
     override var canBecomeKey: Bool { true }
@@ -2488,18 +2532,24 @@ private final class QuickAnnotationActionsPanel: NSPanel {
             backing: .buffered,
             defer: false
         )
-        level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
+        level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 3)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        animationBehavior = .none
         sharingType = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         let container = NSView(frame: NSRect(x: 0, y: 0, width: initW, height: initH))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.sizingOptions = .intrinsicContentSize
         hosting.frame = container.bounds
         hosting.autoresizingMask = [.width, .height]
         container.addSubview(hosting)
         contentView = container
+        hosting.layoutSubtreeIfNeeded()
     }
 
     override var canBecomeKey: Bool { false }

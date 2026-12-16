@@ -1080,16 +1080,18 @@ private struct CaptureSettingsPage: View {
                     .frame(width: 176)
                 }
                 settingsDivider()
-                SettingsRow(title: "全屏截图默认延时") {
-                    Picker("", selection: $prefs.delaySeconds) {
-                        Text("立即").tag(0)
+                SettingsRow(title: "延时截图默认倒计时", description: "仅在「延时」菜单中选择全屏或区域截图时生效") {
+                    Picker("", selection: Binding(
+                        get: { prefs.delaySeconds > 0 ? prefs.delaySeconds : 3 },
+                        set: { prefs.delaySeconds = $0 }
+                    )) {
                         Text("3 秒").tag(3)
                         Text("5 秒").tag(5)
                         Text("10 秒").tag(10)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 220)
+                    .frame(width: 176)
                 }
             }
 
@@ -2201,13 +2203,13 @@ private struct SnapzyMenuBarLivePreview: View {
                                 if prefs.menuBarToolFullscreenRecording { miniCompactTile("全屏录屏", "display.and.arrow.down") }
                             }
                         }
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             miniRecToggle("系统声", "speaker.wave.2.fill", active: prefs.recordingSystemAudio)
-                            miniRecToggle("麦克风", "mic.fill", active: prefs.recordingMicrophone)
-                            miniRecToggle("摄像头", "video.fill", active: prefs.recordingCameraOverlay)
                             miniRecToggle("波纹", "cursorarrow.click.2", active: prefs.recordingHighlightClicks)
+                            miniRecToggle("摄像头", "video.fill", active: prefs.recordingCameraOverlay)
+                            miniRecToggle("麦克风", "mic.fill", active: prefs.recordingMicrophone)
                         }
-                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(maxWidth: .infinity)
                     }
                 }
 
@@ -2328,16 +2330,18 @@ private struct SnapzyMenuBarLivePreview: View {
     }
 
     private func miniRecToggle(_ title: String, _ icon: String, active: Bool) -> some View {
-        HStack(spacing: 2.5) {
+        HStack(spacing: 2) {
             Image(systemName: icon)
-                .font(.system(size: 8, weight: .semibold))
+                .font(.system(size: 7.5, weight: .semibold))
                 .foregroundStyle(active ? Color.accentColor : Color.primary)
             Text(title)
-                .font(.system(size: 8.5, weight: .medium))
+                .font(.system(size: 8, weight: .medium))
                 .foregroundStyle(Color.primary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
-        .padding(.horizontal, 5.5)
+        .padding(.horizontal, 2)
+        .frame(maxWidth: .infinity)
         .frame(height: 20)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)

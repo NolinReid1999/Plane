@@ -110,7 +110,7 @@ final class CaptureWorkflowCoordinator: ObservableObject {
         case .areaScreenshot: startAreaScreenshot()
         case .annotatedScreenshot: startAnnotatedScreenshot()
         case .activeWindowScreenshot: captureFrontmostWindow()
-        case .fullscreenScreenshot: captureFullscreen(respectDelay: true)
+        case .fullscreenScreenshot: captureFullscreen(respectDelay: false)
         case .windowScreenshot: startWindowScreenshot()
         case .scrollingCapture: startScrollingCapture()
         case .areaRecording:
@@ -258,7 +258,7 @@ final class CaptureWorkflowCoordinator: ObservableObject {
         }
     }
 
-    func captureFullscreen(respectDelay: Bool = true, explicitDelaySeconds: Int? = nil) {
+    func captureFullscreen(respectDelay: Bool = false, explicitDelaySeconds: Int? = nil) {
         delayTask?.cancel()
         closeDelayHUD()
 
@@ -1401,7 +1401,7 @@ struct MenuBarControlPopoverView: View {
                             shortcut: GlobalCaptureHotkeyAction.fullscreenScreenshot.shortcutLabel,
                             icon: "display"
                         ) {
-                            runAfterDismiss(delayMs: 180) { coordinator.captureFullscreen(respectDelay: true) }
+                            runAfterDismiss(delayMs: 180) { coordinator.captureFullscreen(respectDelay: false) }
                         }
                     }
                     if prefs.menuBarToolTimedScreenshot {
@@ -1476,14 +1476,14 @@ struct MenuBarControlPopoverView: View {
                         }
                     }
 
-                    // 录屏下方快捷开关行：适度增大并居中排布
-                    HStack(spacing: 6) {
+                    // 录屏下方快捷开关行：与上方一排录屏按钮左右齐平，波纹与麦克风互换位置
+                    HStack(spacing: 7) {
                         recordingTogglePill(title: "系统声", icon: "speaker.wave.2.fill", isOn: $prefs.recordingSystemAudio)
-                        recordingTogglePill(title: "麦克风", icon: "mic.fill", isOn: $prefs.recordingMicrophone)
-                        recordingTogglePill(title: "摄像头", icon: "video.fill", isOn: $prefs.recordingCameraOverlay)
                         recordingTogglePill(title: "波纹", icon: "cursorarrow.click.2", isOn: $prefs.recordingHighlightClicks)
+                        recordingTogglePill(title: "摄像头", icon: "video.fill", isOn: $prefs.recordingCameraOverlay)
+                        recordingTogglePill(title: "麦克风", icon: "mic.fill", isOn: $prefs.recordingMicrophone)
                     }
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(maxWidth: .infinity)
                 }
             }
 
@@ -1793,16 +1793,18 @@ struct MenuBarControlPopoverView: View {
         return Button {
             isOn.wrappedValue.toggle()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 3.5) {
                 Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(active ? Color.accentColor : Color.primary)
                 Text(title)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Color.primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity)
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)

@@ -252,7 +252,7 @@ struct PDFStudioView: View {
         .frame(height: 38)
     }
 
-    /// 中央工具胶囊（与撤销/前进同款 38pt 胶囊与 15pt 图标规格）：插图 | 吸附 | 对齐方式(同行展开6种) | 页面正中 | 适配边距 | 上移一层 | 下移一层 | 删除
+    /// 中央工具胶囊（与撤销/前进同款 38pt 胶囊与 15pt 图标规格）：插图 | 对齐方式(同行展开6种) | 页面正中 | 适配边距 | 上移一层 | 下移一层 | 删除
     private var centerActionToolbarCapsule: some View {
         let noSelection = !state.hasSelectedImage
 
@@ -262,25 +262,7 @@ struct PDFStudioView: View {
                 isFolderPickerPresented = true
             }
 
-            // 2. 吸附（不显示下拉箭头；独立三项吸附开关位于右侧「页面」标签页中）
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    state.toggleAllSnap()
-                }
-            } label: {
-                MagnetSnapIconView(isActive: state.isAnySnapEnabled)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        Circle()
-                            .fill(state.isAnySnapEnabled ? Color.accentColor.opacity(0.16) : Color.clear)
-                            .frame(width: 30, height: 30)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(state.isAnySnapEnabled ? "吸附：已开启（点击关闭；可在右侧「页面」单独配置）" : "吸附：已关闭（点击全部启用）")
-
-            // 3. 对齐方式（点击同行展开 6 种对齐，再点收起；仅点击某对齐方式不收起）
+            // 2. 对齐方式（点击同行展开 6 种对齐，再点收起；仅点击某对齐方式不收起）
             HStack(spacing: 2) {
                 Button {
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
@@ -1476,6 +1458,8 @@ private struct PDFPageThumbnailCard: View {
 private struct PDFAnnotationsCanvasLayer: View {
     let annotations: [AnnotationItem]
     let draftAnnotation: AnnotationItem?
+    var selectedAnnotationID: UUID? = nil
+    var mosaicBaseImage: CGImage? = nil
 
     var body: some View {
         Canvas { context, size in
@@ -1484,21 +1468,62 @@ private struct PDFAnnotationsCanvasLayer: View {
                 var all = annotations
                 if let d = draftAnnotation { all.append(d) }
 
+                // 1. 马赛克层（使用当前页合成底图实时渲染，与高级编辑一致）
+                var mosaicCache: [String: CGImage] = [:]
+                for item in all {
+                    if case .mosaic(_, _, let scaleRatio, let style) = item.kind {
+                        let key = "\(style.rawValue)_\(Int((scaleRatio * 1000).rounded()))"
+                        let pix: CGImage?
+                        if let cached = mosaicCache[key] {
+                            pix = cached
+                        } else if let base = mosaicBaseImage,
+                                  let generated = ImagePipelineRenderer.shared.createMosaicCGImage(from: base, pixelScaleRatio: scaleRatio, style: style) {
+                            mosaicCache[key] = generated
+                            pix = generated
+                        } else {
+                            pix = nil
+                        }
+                        AnnotationRenderer.draw(
+                            item: item,
+                            in: ctx,
+                            imageDrawRect: rect,
+                            pixelatedCGImage: pix,
+                            isSelected: item.id == selectedAnnotationID
+                        )
+                    }
+                }
+
+                // 2. 画笔/像素橡皮擦透明图层
                 let hasInk = all.contains(where: { $0.participatesInInkLayer })
                 if hasInk {
                     ctx.beginTransparencyLayer(in: rect, auxiliaryInfo: nil)
                     for item in all where item.participatesInInkLayer {
-                        AnnotationRenderer.draw(item: item, in: ctx, imageDrawRect: rect, pixelatedCGImage: nil, isSelected: false)
+                        AnnotationRenderer.draw(
+                            item: item,
+                            in: ctx,
+                            imageDrawRect: rect,
+                            pixelatedCGImage: nil,
+                            isSelected: item.id == selectedAnnotationID
+                        )
                     }
                     ctx.endTransparencyLayer()
                 }
 
+                // 3. 聚光灯暗罩
                 AnnotationRenderer.drawSpotlightVeil(items: all, in: ctx, imageDrawRect: rect)
 
+                // 4. 其余标注（线条、形状、文本、序号、水印等）
                 for item in all {
+                    if case .mosaic = item.kind { continue }
                     if case .spotlight = item.kind { continue }
                     if item.participatesInInkLayer { continue }
-                    AnnotationRenderer.draw(item: item, in: ctx, imageDrawRect: rect, pixelatedCGImage: nil, isSelected: false)
+                    AnnotationRenderer.draw(
+                        item: item,
+                        in: ctx,
+                        imageDrawRect: rect,
+                        pixelatedCGImage: nil,
+                        isSelected: item.id == selectedAnnotationID
+                    )
                 }
             }
         }
@@ -1522,9 +1547,39 @@ private struct PDFInteractivePageCanvas: View {
     @State private var markupDragStartNorm: CGPoint? = nil
     @State private var markupFreehandPoints: [CGPoint] = []
     @State private var inlineTextMeasuredSize: CGSize = CGSize(width: 110, height: 26)
+    @State private var draggingAnnotationStart: AnnotationItem? = nil
+    @State private var cachedMosaicBase: CGImage? = nil
+    @State private var cachedMosaicBaseKey: String = ""
 
     private var isDrawingPageMarkup: Bool {
         state.activeTab == .markup && state.activeAnnotationTool != .select && state.activeAnnotationTool != .insertImage
+    }
+
+    private var isSelectingPageMarkup: Bool {
+        state.activeTab == .markup && state.activeAnnotationTool == .select
+    }
+
+    private var needsMosaicBase: Bool {
+        if state.activeTab == .markup && state.activeAnnotationTool == .mosaic { return true }
+        if case .mosaic = draftAnnotation?.kind { return true }
+        return page.annotations.contains(where: { if case .mosaic = $0.kind { return true }; return false })
+    }
+
+    private var mosaicBaseKey: String {
+        let itemsSig = page.items.map { item in
+            "\(item.id.uuidString):\(Int(item.normalizedFrame.minX * 1000)),\(Int(item.normalizedFrame.minY * 1000)),\(Int(item.normalizedFrame.width * 1000)),\(Int(item.normalizedFrame.height * 1000)),\(item.renderVersion)"
+        }.joined(separator: "|")
+        let bg = page.backgroundColor
+        let bgSig = "\(Int(bg.red * 255)),\(Int(bg.green * 255)),\(Int(bg.blue * 255)),\(Int(bg.alpha * 255))"
+        return "\(page.id.uuidString)|\(bgSig)|\(itemsSig)"
+    }
+
+    private func refreshMosaicBaseIfNeeded() {
+        guard needsMosaicBase else { return }
+        let key = mosaicBaseKey
+        guard key != cachedMosaicBaseKey || cachedMosaicBase == nil else { return }
+        cachedMosaicBaseKey = key
+        cachedMosaicBase = PDFStudioExporter.rasterizePageImagesOnly(page: page, scale: 1.0)
     }
 
     var body: some View {
@@ -1606,10 +1661,63 @@ private struct PDFInteractivePageCanvas: View {
                     : page.annotations.filter { $0.id != state.editingTextExistingID }
                 PDFAnnotationsCanvasLayer(
                     annotations: visibleAnns,
-                    draftAnnotation: draftAnnotation
+                    draftAnnotation: draftAnnotation,
+                    selectedAnnotationID: state.selectedAnnotationID,
+                    mosaicBaseImage: cachedMosaicBase
                 )
                 .frame(width: paperSize.width, height: paperSize.height)
                 .allowsHitTesting(false)
+
+                // 5.5 「标注-选择」模式下的已有标注点选、拖拽移动与双击文本二次编辑层（仅覆盖各标注自身包围盒，空白与图片区域正常穿透）
+                if isSelectingPageMarkup {
+                    ForEach(visibleAnns) { ann in
+                        if isAnnotationHitSelectable(ann) {
+                            let normBox = ann.boundingBoxNormalized()
+                            let pad: CGFloat = 10
+                            let w = max(24, normBox.width * paperSize.width + pad * 2)
+                            let h = max(24, normBox.height * paperSize.height + pad * 2)
+                            let cx = normBox.midX * paperSize.width
+                            let cy = normBox.midY * paperSize.height
+                            Color.clear
+                                .frame(width: w, height: h)
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) {
+                                    if let attrs = ann.textAttributes {
+                                        state.selectedImageID = nil
+                                        state.beginInlineTextEditing(at: attrs.origin, existingItem: ann)
+                                    } else {
+                                        state.selectedAnnotationID = ann.id
+                                        state.selectedImageID = nil
+                                    }
+                                }
+                                .onTapGesture(count: 1) {
+                                    state.commitInlineTextIfNeeded()
+                                    state.selectedAnnotationID = ann.id
+                                    state.selectedImageID = nil
+                                }
+                                .gesture(
+                                    DragGesture(minimumDistance: 2, coordinateSpace: .named("pdfPageSpace"))
+                                        .onChanged { value in
+                                            if draggingAnnotationStart == nil {
+                                                state.commitInlineTextIfNeeded()
+                                                state.selectedAnnotationID = ann.id
+                                                state.selectedImageID = nil
+                                                state.recordUndoPoint()
+                                                draggingAnnotationStart = ann
+                                            }
+                                            guard let startItem = draggingAnnotationStart else { return }
+                                            let dx = value.translation.width / max(1, paperSize.width)
+                                            let dy = value.translation.height / max(1, paperSize.height)
+                                            state.replaceAnnotation(startItem.translated(by: CGSize(width: dx, height: dy)), recordUndo: false)
+                                        }
+                                        .onEnded { _ in
+                                            draggingAnnotationStart = nil
+                                        }
+                                )
+                                .position(x: cx, y: cy)
+                        }
+                    }
+                }
             }
 
             // 6. 全页标注交互接收层（当「标注」标签选中非选择工具时激活）
@@ -1711,6 +1819,21 @@ private struct PDFInteractivePageCanvas: View {
         }
         .coordinateSpace(name: "pdfPageSpace")
         .clipped()
+        .onAppear { refreshMosaicBaseIfNeeded() }
+        .onChange(of: mosaicBaseKey) { _, _ in refreshMosaicBaseIfNeeded() }
+        .onChange(of: state.activeAnnotationTool) { _, _ in refreshMosaicBaseIfNeeded() }
+        .onChange(of: page.annotations.count) { _, _ in refreshMosaicBaseIfNeeded() }
+    }
+
+    private func isAnnotationHitSelectable(_ item: AnnotationItem) -> Bool {
+        switch item.kind {
+        case .eraserPixel:
+            return false
+        case .watermark(_, _, let style, _, _, _, _):
+            return style == .single
+        default:
+            return true
+        }
     }
 
     // MARK: - 全页标注交互手势
@@ -1756,6 +1879,16 @@ private struct PDFInteractivePageCanvas: View {
                         lineWidthRatio: state.annotationLineWidthRatio,
                         lineStyle: state.annotationLineStyle,
                         opacity: state.annotationOpacity
+                    )
+                case .mosaic:
+                    refreshMosaicBaseIfNeeded()
+                    markupFreehandPoints.append(cur)
+                    draftAnnotation = AnnotationItem(
+                        kind: .mosaic(points: markupFreehandPoints, rect: nil, pixelScaleRatio: state.mosaicPixelScaleRatio, style: state.mosaicStyle),
+                        color: state.annotationColor,
+                        lineWidthRatio: state.annotationLineWidthRatio,
+                        lineStyle: .solid,
+                        opacity: 1.0
                     )
                 case .eraser:
                     if state.eraserMode == .stroke {
@@ -1805,7 +1938,7 @@ private struct PDFInteractivePageCanvas: View {
                         lineStyle: state.annotationLineStyle,
                         opacity: state.annotationOpacity
                     )
-                case .rectangle, .triangle, .circle, .ellipse, .star, .spotlight, .mosaic:
+                case .rectangle, .triangle, .circle, .ellipse, .star, .spotlight:
                     var r = CGRect(
                         x: min(start.x, cur.x),
                         y: min(start.y, cur.y),
@@ -1823,7 +1956,6 @@ private struct PDFInteractivePageCanvas: View {
                         case .circle, .ellipse: return .ellipse(rect: r, filled: state.annotationFillShape)
                         case .star: return .star(rect: r, filled: state.annotationFillShape)
                         case .spotlight: return .spotlight(rect: r, darkness: state.spotlightDarkness, cornerRadiusRatio: state.spotlightCornerRadiusRatio)
-                        case .mosaic: return .mosaic(points: [], rect: r, pixelScaleRatio: state.mosaicPixelScaleRatio, style: state.mosaicStyle)
                         default: return .rectangle(rect: r, filled: false)
                         }
                     }()
@@ -2833,7 +2965,7 @@ private struct PDFStudioInspectorPanel: View {
 
         case .select, .crop:
             sectionCard(title: "提示") {
-                Text("点击画布中的图片即可选中、拖拽与缩放；点击空白处取消选中，按 Delete 删除。")
+                Text("点击画布中的标注或图片即可选中与拖拽；双击文本框可再次编辑，点击空白处取消选中，按 Delete 删除。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3773,21 +3905,12 @@ private struct PDFStudioInspectorPanel: View {
                 }
             }
 
-            // 3.5 智能吸附选项（独立控制：居中吸附 / 图片之间吸附 / 边距吸附）
+            // 3.5 智能吸附选项（单行三个纯文字开关：居中吸附 / 边缘吸附 / 图片吸附；选中带浅蓝底色，取消无底色）
             sectionCard(title: "智能吸附") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("居中吸附", isOn: $state.snapToCenter)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .font(.system(size: 11.5))
-                    Toggle("图片之间吸附", isOn: $state.snapBetweenImages)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .font(.system(size: 11.5))
-                    Toggle("边距吸附", isOn: $state.snapToMargins)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .font(.system(size: 11.5))
+                HStack(spacing: 4) {
+                    snapModeTextButton("居中吸附", isOn: $state.snapToCenter)
+                    snapModeTextButton("边缘吸附", isOn: $state.snapToMargins)
+                    snapModeTextButton("图片吸附", isOn: $state.snapBetweenImages)
                 }
             }
 
@@ -3916,16 +4039,22 @@ private struct PDFStudioInspectorPanel: View {
 
                     Divider().opacity(0.32)
 
-                    Toggle(
-                        "移除位置与相机元数据",
-                        isOn: Binding(
-                            get: { spec.stripMetadata },
-                            set: { val in state.updateCompressionSpec { $0.stripMetadata = val } }
+                    HStack {
+                        Text("移除位置与相机元数据")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { spec.stripMetadata },
+                                set: { val in state.updateCompressionSpec { $0.stripMetadata = val } }
+                            )
                         )
-                    )
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.system(size: 11.5))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
 
                     if !spec.isDefault {
                         Button {
@@ -3982,6 +4111,28 @@ private struct PDFStudioInspectorPanel: View {
         )
     }
 
+    private func snapModeTextButton(_ title: String, isOn: Binding<Bool>) -> some View {
+        let active = isOn.wrappedValue
+        return Button {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                isOn.wrappedValue.toggle()
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(active ? Color.accentColor.opacity(0.16) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func sectionCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
@@ -3990,6 +4141,7 @@ private struct PDFStudioInspectorPanel: View {
                 .lineLimit(1)
             content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)

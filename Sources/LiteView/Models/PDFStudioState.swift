@@ -314,7 +314,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
     @Published var activeAnnotationTool: AnnotationTool = .select
     @Published var selectedAnnotationID: UUID? = nil
-    @Published var annotationColor: RGBAColor = RGBAColor(red: 0.96, green: 0.24, blue: 0.24, alpha: 1.0)
+    @Published var annotationColor: RGBAColor = RGBAColor.defaultBlue
     @Published var annotationLineWidthRatio: CGFloat = 0.0055
     @Published var annotationLineStyle: AnnotationLineStyle = .solid
     @Published var annotationFillShape: Bool = false
@@ -331,16 +331,16 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     @Published var spotlightCornerRadiusRatio: CGFloat = 0.08
     @Published var mosaicStyle: MosaicStyle = .pixellate
     @Published var mosaicPixelScaleRatio: CGFloat = 0.024
-    @Published var eraserMode: EraserMode = .stroke
-    @Published var eraserWidthRatio: CGFloat = 0.03
+    @Published var eraserMode: EraserMode = .pixel
+    @Published var eraserWidthRatio: CGFloat = 0.009
     @Published var textFontName: String = "PingFang SC"
-    /// 与高级编辑完全一致的字号点值（默认 28pt，配合 AnnotationRenderer.resolvedTextFont 保持预览与提交 100% 一致）
-    @Published var textFontSize: CGFloat = 28.0
+    /// 与高级编辑完全一致的字号点值（默认 24pt，配合 AnnotationRenderer.resolvedTextFont 保持预览与提交 100% 一致）
+    @Published var textFontSize: CGFloat = 24.0
     @Published var textIsBold: Bool = false
     @Published var textIsItalic: Bool = false
     @Published var stepNumberStyle: StepNumberStyle = .outlinedCircle
     @Published var stepNumberFontName: String = "PingFang SC"
-    @Published var stepNumberSizeRatio: CGFloat = 0.028
+    @Published var stepNumberSizeRatio: CGFloat = 0.024
     @Published var nextStepNumber: Int = 1
     @Published var pendingManualStepNumber: Int? = nil
 
@@ -682,6 +682,13 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         mutate(&pages[selectedPageIndex].annotations[idx])
     }
 
+    func replaceAnnotation(_ updated: AnnotationItem, recordUndo: Bool = false) {
+        guard pages.indices.contains(selectedPageIndex),
+              let idx = pages[selectedPageIndex].annotations.firstIndex(where: { $0.id == updated.id }) else { return }
+        if recordUndo { recordUndoPoint() }
+        pages[selectedPageIndex].annotations[idx] = updated
+    }
+
     func deleteAnnotation(id: UUID) {
         guard pages.indices.contains(selectedPageIndex) else { return }
         recordUndoPoint()
@@ -823,8 +830,11 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     func setWatermarkStyle(_ style: WatermarkStyle) {
         watermarkStyle = style
         if let attrs = selectedAnnotation?.watermarkAttributes {
+            let nextRect = style == .single
+                ? (attrs.rect.width > 0.85 ? CGRect(x: 0.34, y: 0.45, width: 0.32, height: 0.10) : attrs.rect)
+                : CGRect(x: 0, y: 0, width: 1, height: 1)
             updateSelectedAnnotation { item in
-                item.kind = .watermark(rect: attrs.rect, text: attrs.text, style: style, fontName: attrs.fontName, sizeRatio: attrs.sizeRatio, rotationDegrees: attrs.rotationDegrees, density: attrs.density)
+                item.kind = .watermark(rect: nextRect, text: attrs.text, style: style, fontName: attrs.fontName, sizeRatio: attrs.sizeRatio, rotationDegrees: attrs.rotationDegrees, density: attrs.density)
             }
         }
     }
@@ -906,11 +916,17 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
     func placeWatermarkOnCurrentPage() {
         let trimmed = watermarkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else {
+            showToast("请先输入水印文字")
+            return
+        }
+        let rect = watermarkStyle == .single
+            ? CGRect(x: 0.34, y: 0.45, width: 0.32, height: 0.10)
+            : CGRect(x: 0, y: 0, width: 1, height: 1)
         let item = AnnotationItem(
             kind: .watermark(
-                rect: CGRect(x: 0.06, y: 0.06, width: 0.88, height: 0.88),
-                text: trimmed,
+                rect: rect,
+                text: watermarkText,
                 style: watermarkStyle,
                 fontName: watermarkFontName,
                 sizeRatio: watermarkSizeRatio,
@@ -923,6 +939,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             opacity: watermarkOpacity
         )
         addPageAnnotation(item)
+        selectedAnnotationID = item.id
         showToast("已添加水印到画布")
     }
 
@@ -2224,7 +2241,7 @@ enum PDFStudioExporter {
         return mutableData as Data
     }
 
-    private static func rasterizePageImagesOnly(page: PDFStudioPage, scale: CGFloat) -> CGImage? {
+    static func rasterizePageImagesOnly(page: PDFStudioPage, scale: CGFloat) -> CGImage? {
         let size = page.pageSizePoints
         let w = max(32, Int((size.width * scale).rounded()))
         let h = max(32, Int((size.height * scale).rounded()))
