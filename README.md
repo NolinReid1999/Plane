@@ -7,18 +7,20 @@
   <p>
     <img src="https://img.shields.io/badge/version-V1.1-0A6CFF?style=flat-square" alt="Version V1.1" />
     <img src="https://img.shields.io/badge/macOS-26.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 26.0+" />
+    <img src="https://img.shields.io/badge/Windows%2011-Coming%20Soon-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 11 Coming Soon" />
     <img src="https://img.shields.io/badge/Swift-Native%20SwiftUI%20%2F%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
     <img src="https://img.shields.io/badge/Dependencies-0%20Third--Party-10B981?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/Privacy-100%25%20Offline-4F46E5?style=flat-square" alt="100% Offline" />
   </p>
 
   <p>
+    <a href="#下载安装">下载安装</a> ·
     <a href="#八大核心能力">八大核心能力</a> ·
     <a href="#功能全景清单">功能清单</a> ·
     <a href="#默认全局快捷键">快捷键</a> ·
     <a href="#构建与打包">构建与打包</a> ·
-    <a href="./docs/index.html">项目官网</a> ·
-    <a href="./docs/privacy.html">隐私政策</a> ·
+    <a href="https://nolinreid1999.github.io/Plane/">项目官网</a> ·
+    <a href="https://nolinreid1999.github.io/Plane/privacy.html">隐私政策</a> ·
     <a href="./DEVELOPMENT.md">开发手册</a>
   </p>
 </div>
@@ -28,7 +30,7 @@
 ## 为什么选择 Plane？
 
 - **超低内存占用，关窗即释**：零第三方框架依赖，静默常驻菜单栏仅约 **`18 MB`**；开机后台静默自启不弹主窗口，关闭主窗口即刻卸载原图、渲染管线与播放器缓存，全局快捷键毫秒级唤起。
-- **纯血 Apple 原生架构**：完全基于 SwiftUI、AppKit、Metal、CoreImage、Vision、AVFoundation 与 ScreenCaptureKit 构建，深度拥抱 macOS 26+ Liquid Glass 液态玻璃质感，支持多个主窗口完全独立并行。
+- **纯血双端原生路线**：macOS 版完全基于 SwiftUI、AppKit、Metal、CoreImage、Vision、AVFoundation 与 ScreenCaptureKit 零套壳构建，深度拥抱 macOS 26+ Liquid Glass 液态玻璃质感与独立多窗口并行；**Windows 11 原生版（WinUI 3 / Win2D / WGC）也即将上线**。
 - **一界覆盖桌面视觉全链路**：看图浏览、20 种矢量标注、全能截屏与 4K/GIF 录屏、桌面钉图、11 大模块暗房精修与 AI 抠图、多轨运镜视频剪辑、多页高级 PDF 排版打印与自由拼图融于一体。
 - **100% 本地离线，隐私零上传**：无账号体系、无遥测追踪，AI 抠图、实况文本 OCR、PDF 排版与视频渲染全部在本机完成。
 
@@ -107,11 +109,20 @@
 
 ---
 
+## 下载安装
+
+| 平台 | 状态 | 下载渠道 |
+|---|---|---|
+| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.1` | [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · 夸克网盘（链接待补） |
+| **Windows 11**（WinUI 3 / Win2D 原生） | 🚧 即将上线 | Microsoft Store（待补） · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · 夸克网盘（待补） |
+
+---
+
 ## 构建与打包
 
 ### 系统要求
-- **macOS 26.0 或更高版本**（推荐 Apple Silicon）
-- Swift 5 / Xcode 26+（零第三方依赖，无需 CocoaPods / SPM 外网拉包）
+- **macOS**：macOS 26.0 或更高版本（推荐 Apple Silicon），Swift 5 / Xcode 26+（零第三方依赖）
+- **Windows**：Windows 11 原生版（WinUI 3 / Win2D）即将上线
 
 ### 快速命令
 

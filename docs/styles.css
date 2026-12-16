@@ -425,6 +425,21 @@ button {
   opacity: 0.78;
 }
 
+.dl-item.is-pending {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.dl-item.is-pending:hover {
+  background: var(--bg-sunken);
+  color: var(--ink-strong);
+}
+
+.dl-item.is-pending:hover small {
+  color: var(--faint);
+  opacity: 1;
+}
+
 /* Hero Bottom Segmented Spec Bar */
 .spec-strip {
   display: grid;
