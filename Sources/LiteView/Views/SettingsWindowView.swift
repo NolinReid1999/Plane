@@ -2900,13 +2900,29 @@ enum PlaneReleaseConfig {
         return "V\(short) build \(paddedBuild)"
     }
 
-    /// 后续上线 App 官网后在此填入正式地址（例如 "https://plane.app"），软件更新页将自动展示官网链接
-    static let officialWebsiteURLString: String = ""
-    /// 后续接入在线版本检测接口（如 appcast.xml / latest.json）时在此填入地址
-    static let updateFeedURLString: String = ""
+    /// Plane 官方网站（GitHub Pages）
+    static let officialWebsiteURLString: String = "https://nolinreid1999.github.io/Plane/"
+    /// Plane GitHub 仓库主页
+    static let githubRepoURLString: String = "https://github.com/NolinReid1999/Plane"
+    /// Plane GitHub Releases 最新发布页
+    static let releasesPageURLString: String = "https://github.com/NolinReid1999/Plane/releases/latest"
+    /// GitHub Releases 最新版本检查 API
+    static let updateFeedURLString: String = "https://api.github.com/repos/NolinReid1999/Plane/releases/latest"
 
     static var officialWebsiteURL: URL? {
         let trimmed = officialWebsiteURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(string: trimmed)
+    }
+
+    static var githubRepoURL: URL? {
+        let trimmed = githubRepoURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(string: trimmed)
+    }
+
+    static var releasesPageURL: URL? {
+        let trimmed = releasesPageURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return URL(string: trimmed)
     }
@@ -2916,6 +2932,35 @@ enum PlaneReleaseConfig {
         guard !trimmed.isEmpty else { return nil }
         return URL(string: trimmed)
     }
+
+    /// 语义版本号比较：若 remote 严格大于 current 返回 true（兼容 "v1.1"、"1.1.0"、"1.2" 等格式）
+    static func isVersion(_ remote: String, newerThan current: String) -> Bool {
+        func parse(_ s: String) -> [Int] {
+            let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"^[vV]"#, with: "", options: .regularExpression)
+                .split(separator: "-").first.map(String.init) ?? s
+            return clean.split(separator: ".").map { Int($0) ?? 0 }
+        }
+        let r = parse(remote)
+        let c = parse(current)
+        let n = max(r.count, c.count)
+        for i in 0..<n {
+            let rv = i < r.count ? r[i] : 0
+            let cv = i < c.count ? c[i] : 0
+            if rv != cv { return rv > cv }
+        }
+        return false
+    }
+}
+
+private struct GitHubLatestReleasePayload: Decodable {
+    struct Asset: Decodable {
+        let name: String
+        let browser_download_url: String
+    }
+    let tag_name: String
+    let html_url: String
+    let assets: [Asset]?
 }
 
 private struct AboutSettingsPage: View {
@@ -2926,13 +2971,65 @@ private struct AboutSettingsPage: View {
 
     @State private var isCheckingUpdates: Bool = false
     @State private var updateMessage: String? = nil
+    @State private var availableUpdateURL: URL? = nil
+    @State private var availableUpdateVersion: String? = nil
 
     private func triggerUpdateCheck() {
         guard !isCheckingUpdates else { return }
-        isCheckingUpdates = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            isCheckingUpdates = false
+        guard let feedURL = PlaneReleaseConfig.updateFeedURL else {
             updateMessage = "已是最新版本：Plane \(version)"
+            return
+        }
+        isCheckingUpdates = true
+        updateMessage = "正在连接 GitHub Releases 检查更新…"
+        availableUpdateURL = nil
+        availableUpdateVersion = nil
+
+        let currentShort = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? version
+
+        Task {
+            var request = URLRequest(url: feedURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("Plane-macOS/\(currentShort)", forHTTPHeaderField: "User-Agent")
+
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                await MainActor.run {
+                    isCheckingUpdates = false
+                    if status == 404 {
+                        updateMessage = "已是最新版本：Plane \(version)"
+                        return
+                    }
+                    guard (200..<300).contains(status),
+                          let payload = try? JSONDecoder().decode(GitHubLatestReleasePayload.self, from: data) else {
+                        updateMessage = "检查更新暂时不可用（HTTP \(status)），可点击右侧前往发布页查看"
+                        availableUpdateURL = PlaneReleaseConfig.releasesPageURL
+                        return
+                    }
+                    let remoteClean = payload.tag_name
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: #"^[vV]"#, with: "", options: .regularExpression)
+                    if PlaneReleaseConfig.isVersion(remoteClean, newerThan: currentShort) {
+                        let dmgAssetURL = payload.assets?
+                            .first(where: { $0.name.lowercased().hasSuffix(".dmg") })
+                            .flatMap { URL(string: $0.browser_download_url) }
+                        availableUpdateVersion = remoteClean
+                        availableUpdateURL = dmgAssetURL ?? URL(string: payload.html_url) ?? PlaneReleaseConfig.releasesPageURL
+                        updateMessage = "发现新版本：Plane \(remoteClean)（当前 \(version)）"
+                    } else {
+                        availableUpdateVersion = nil
+                        availableUpdateURL = nil
+                        updateMessage = "已是最新版本：Plane \(version)"
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isCheckingUpdates = false
+                    updateMessage = "检查更新失败（网络不可达），可点击右侧前往发布页手动查看"
+                    availableUpdateURL = PlaneReleaseConfig.releasesPageURL
+                }
+            }
         }
     }
 
@@ -2948,10 +3045,10 @@ private struct AboutSettingsPage: View {
                 }
                 Text("Plane - 定界")
                     .font(.system(size: 22, weight: .bold, design: .rounded))
-                Text("macOS 原生看图、截图与录屏")
+                Text("macOS 原生看图、截图、录屏与高级 PDF 工作台")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                Text(version)
+                Text("V\(version)")
                     .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -2971,9 +3068,19 @@ private struct AboutSettingsPage: View {
                 // 标签 1: 信息
                 SettingsCardSection(title: "基本信息") {
                     SettingsRow(title: "开发者：NolinReid", description: "协助开发：Antigravity") {
-                        EmptyView()
+                        if let repoURL = PlaneReleaseConfig.githubRepoURL {
+                            Link("GitHub 仓库", destination: repoURL)
+                                .font(.system(size: 12))
+                        }
                     }
                     settingsDivider()
+                    if let siteURL = PlaneReleaseConfig.officialWebsiteURL {
+                        SettingsRow(title: "官方网站", description: siteURL.absoluteString) {
+                            Link("访问官网", destination: siteURL)
+                                .font(.system(size: 12))
+                        }
+                        settingsDivider()
+                    }
                     SettingsRow(
                         title: "致谢",
                         description: "截图、录屏交互与偏好架构参考开源项目 Snapzy（BSD 3-Clause, © 2026 Trong Duong Duc）；其余模块均基于 Apple 原生系统框架构建",
@@ -2993,12 +3100,21 @@ private struct AboutSettingsPage: View {
             } else {
                 // 标签 2: 软件更新
                 SettingsCardSection(title: "检查更新") {
-                    SettingsRow(title: "当前状态", description: updateMessage ?? "已是最新版本 Plane \(version)") {
-                        Button(isCheckingUpdates ? "正在检查…" : "检查更新…") {
-                            triggerUpdateCheck()
+                    SettingsRow(title: "当前状态", description: updateMessage ?? "当前版本：Plane \(version)") {
+                        HStack(spacing: 8) {
+                            if let dlURL = availableUpdateURL {
+                                Button(availableUpdateVersion != nil ? "下载 V\(availableUpdateVersion!)" : "查看发布页") {
+                                    NSWorkspace.shared.open(dlURL)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            Button(isCheckingUpdates ? "正在检查…" : "检查更新…") {
+                                triggerUpdateCheck()
+                            }
+                            .disabled(isCheckingUpdates)
+                            .controlSize(.small)
                         }
-                        .disabled(isCheckingUpdates)
-                        .controlSize(.small)
                     }
                     settingsDivider()
                     if let siteURL = PlaneReleaseConfig.officialWebsiteURL {
@@ -3006,17 +3122,12 @@ private struct AboutSettingsPage: View {
                             Link("访问官网", destination: siteURL)
                                 .font(.system(size: 12))
                         }
-                    } else {
-                        SettingsRow(title: "官方网站", description: "预留官网入口（上线后写入 PlaneReleaseConfig.officialWebsiteURLString 即可启用）") {
-                            Text("敬请期待")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Color.primary.opacity(0.06))
-                                )
+                    }
+                    if let releasesURL = PlaneReleaseConfig.releasesPageURL {
+                        settingsDivider()
+                        SettingsRow(title: "发布历史 (GitHub Releases)", description: releasesURL.absoluteString) {
+                            Link("前往 Releases", destination: releasesURL)
+                                .font(.system(size: 12))
                         }
                     }
                     settingsDivider()
