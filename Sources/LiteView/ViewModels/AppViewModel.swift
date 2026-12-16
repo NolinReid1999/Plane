@@ -4980,6 +4980,8 @@ final class AppViewModel: ObservableObject {
             initialImage: baseCG,
             title: title,
             sourceURL: currentEntry?.url,
+            currentFolderURL: currentFolderURL,
+            folderImageEntries: entries,
             initialEditState: editState,
             defaultPreset: defaultPreset
         )

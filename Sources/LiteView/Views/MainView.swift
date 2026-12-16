@@ -1380,6 +1380,8 @@ struct MainView: View {
             vm.exportCurrentEditedImage()
         case .saveAsPDF:
             vm.saveCurrentImageAsPDF()
+        case .openAdvancedPDF:
+            vm.enterPDFStudioMode(defaultPreset: .a4)
         case .printImage:
             vm.printCurrentImage()
         case .moveToFolder:
@@ -2211,7 +2213,7 @@ private struct RenameTitleNSField: NSViewRepresentable {
 }
 
 /// 拼图模式顶栏「磁吸对齐」自定义矢量图标（SF Symbols 无 magnet 符号，手绘标准马蹄形磁铁以确保高 DPI 清晰锐利）
-private struct MagnetSnapIconView: View {
+struct MagnetSnapIconView: View {
     let isActive: Bool
 
     var body: some View {

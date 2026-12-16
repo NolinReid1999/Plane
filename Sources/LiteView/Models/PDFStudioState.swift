@@ -5,8 +5,9 @@ import ImageIO
 import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
+import Vision
 
-// MARK: - PDF 页面规格与枚举
+// MARK: - PDF 页面规格、压缩与选项卡枚举
 
 enum PDFPageSizePreset: String, CaseIterable, Identifiable, Equatable {
     case a4 = "A4"
@@ -59,13 +60,53 @@ enum PDFPageOrientation: String, CaseIterable, Identifiable, Equatable {
     var id: String { rawValue }
 }
 
+/// 与 Plane 高级编辑面板完全一致的 5 标签结构（原「规格」改为「页面」）
 enum PDFStudioTab: String, CaseIterable, Identifiable {
-    case page = "页面"
+    case markup = "标注"
     case adjust = "调整"
     case filter = "滤镜"
     case crop = "裁剪"
+    case page = "页面"
 
     var id: String { rawValue }
+}
+
+enum PDFImageResolutionOption: String, CaseIterable, Identifiable, Equatable {
+    case original = "原始"
+    case dpi300 = "300 DPI"
+    case dpi150 = "150 DPI"
+    case dpi96 = "96 DPI"
+
+    var id: String { rawValue }
+
+    var maxDPI: CGFloat? {
+        switch self {
+        case .original: return nil
+        case .dpi300: return 300
+        case .dpi150: return 150
+        case .dpi96: return 96
+        }
+    }
+}
+
+struct PDFExportCompressionSpec: Equatable {
+    var compressionMode: ImageCompressionMode = .quality
+    /// 画质（0.15...1.0，1.0 表示无损/最高画质）
+    var quality: Double = 0.90
+    var hasCustomQuality: Bool = false
+    /// 目标整份 PDF 体积上限（KB）
+    var targetMaxKilobytes: Int = 2048
+    /// 嵌入图像 DPI 上限
+    var resolution: PDFImageResolutionOption = .original
+    /// 导出时移除位置与相机元数据
+    var stripMetadata: Bool = false
+
+    var isDefault: Bool {
+        compressionMode == .quality
+            && !hasCustomQuality
+            && resolution == .original
+            && !stripMetadata
+    }
 }
 
 enum PDFImageAlignAction {
@@ -85,18 +126,15 @@ struct PDFPlacedImageItem: Identifiable, Equatable {
     let id: UUID
     var title: String
     var sourceURL: URL?
-    /// 未应用当前编辑参数的原始图像
     var originalCGImage: CGImage
-    /// 供核心渲染管线使用的原始 CIImage
     var sourceCIImage: CIImage
-    /// 独立编辑状态（光效/颜色/黑白/白平衡/曲线/色阶/滤镜/裁剪/旋转/透视）
     var editState: ImageEditState
     /// 在页面坐标系中的归一化矩形 [0, 1] × [0, 1]（左上角原点）
     var normalizedFrame: CGRect
-    /// 最新渲染后的位图缓存（随 editState 更新）
     var renderedCGImage: CGImage
-    /// 用于高效触发视图刷新的版本号
     var renderVersion: Int = 0
+    /// 抠图缓存（恢复背景时免重算）
+    var removedBGCGImage: CGImage? = nil
 
     static func == (lhs: PDFPlacedImageItem, rhs: PDFPlacedImageItem) -> Bool {
         lhs.id == rhs.id
@@ -136,16 +174,22 @@ struct PDFPlacedImageItem: Identifiable, Equatable {
     }
 
     mutating func rerender() {
+        let baseCI: CIImage
+        if editState.isBackgroundRemoved, let removed = removedBGCGImage {
+            baseCI = CIImage(cgImage: removed)
+        } else {
+            baseCI = sourceCIImage
+        }
         if editState.isClean {
             renderedCGImage = originalCGImage
-        } else if let rendered = ImagePipelineRenderer.shared.renderFinalCGImage(source: sourceCIImage, state: editState) {
+        } else if let rendered = ImagePipelineRenderer.shared.renderFinalCGImage(source: baseCI, state: editState) {
             renderedCGImage = rendered
         }
         renderVersion &+= 1
     }
 }
 
-// MARK: - PDF 页面模型
+// MARK: - PDF 页面模型（含多图图层 + 全页矢量/画笔/文本/水印/马赛克标注层）
 
 struct PDFStudioPage: Identifiable, Equatable {
     let id: UUID
@@ -153,28 +197,34 @@ struct PDFStudioPage: Identifiable, Equatable {
     var orientation: PDFPageOrientation
     /// 页边距（pt，0...72）
     var marginPt: CGFloat
+    /// 页面背景色（默认纯白）
+    var backgroundColor: RGBAColor
     var items: [PDFPlacedImageItem]
+    /// 全页标注层（坐标系为整页 [0, 1] × [0, 1]，左上角原点）
+    var annotations: [AnnotationItem]
 
     init(
         id: UUID = UUID(),
         sizePreset: PDFPageSizePreset = .a4,
         orientation: PDFPageOrientation = .portrait,
         marginPt: CGFloat = 28,
-        items: [PDFPlacedImageItem] = []
+        backgroundColor: RGBAColor = RGBAColor(red: 1, green: 1, blue: 1, alpha: 1),
+        items: [PDFPlacedImageItem] = [],
+        annotations: [AnnotationItem] = []
     ) {
         self.id = id
         self.sizePreset = sizePreset
         self.orientation = orientation
         self.marginPt = marginPt
+        self.backgroundColor = backgroundColor
         self.items = items
+        self.annotations = annotations
     }
 
-    /// 实际 PDF 物理页面尺寸（72 pt / inch）
     var pageSizePoints: CGSize {
         if sizePreset == .fitImage, let first = items.first {
             let imgW = CGFloat(max(1, first.renderedCGImage.width))
             let imgH = CGFloat(max(1, first.renderedCGImage.height))
-            // 归一化至长边 841.89pt（A4 高度尺度），保证打印与阅读比例自然舒适
             let maxEdge: CGFloat = 841.89
             if imgW >= imgH {
                 return CGSize(width: maxEdge, height: max(200, (maxEdge * imgH / imgW).rounded()))
@@ -206,7 +256,7 @@ struct PDFStudioPage: Identifiable, Equatable {
     }
 }
 
-// MARK: - PDF 高级排版编辑器状态（共享 Plane 调整/滤镜宿主协议）
+// MARK: - PDF 高级排版编辑器状态
 
 @MainActor
 final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
@@ -224,22 +274,89 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         didSet {
             if activeTab == .crop {
                 syncDraftCropToSelectedImage()
+            } else if activeTab == .page {
+                refreshEstimatedPDFSize(debounced: false)
             }
         }
     }
 
-    /// 当前页面画布预览缩放倍率（1.0 = 自动适配视图）
+    /// 画布缩放倍率
     @Published var canvasZoom: CGFloat = 1.0
-    /// 是否按住对比原图
-    @Published var isComparingOriginal: Bool = false
-    /// 居中/边缘吸附开关
-    @Published var isSnapEnabled: Bool = true
-    /// 裁剪草稿区（在当前选中图片的未裁剪基准空间内，[0, 1]×[0, 1]）
+
+    /// 三项独立磁吸开关（居中吸附 / 图片之间吸附 / 边距吸附）
+    @Published var snapToCenter: Bool = true
+    @Published var snapBetweenImages: Bool = true
+    @Published var snapToMargins: Bool = true
+
+    var isAnySnapEnabled: Bool {
+        snapToCenter || snapBetweenImages || snapToMargins
+    }
+
+    var isAllSnapEnabled: Bool {
+        snapToCenter && snapBetweenImages && snapToMargins
+    }
+
+    func toggleAllSnap() {
+        if isAnySnapEnabled {
+            snapToCenter = false
+            snapBetweenImages = false
+            snapToMargins = false
+            showToast("已关闭全部吸附")
+        } else {
+            snapToCenter = true
+            snapBetweenImages = true
+            snapToMargins = true
+            showToast("已启用全部吸附")
+        }
+    }
+
+    // MARK: - 全页标注工具状态（与高级编辑标注栏 100% 对齐）
+
+    @Published var activeAnnotationTool: AnnotationTool = .select
+    @Published var selectedAnnotationID: UUID? = nil
+    @Published var annotationColor: RGBAColor = RGBAColor(red: 0.96, green: 0.24, blue: 0.24, alpha: 1.0)
+    @Published var annotationLineWidthRatio: CGFloat = 0.0055
+    @Published var annotationLineStyle: AnnotationLineStyle = .solid
+    @Published var annotationFillShape: Bool = false
+    @Published var annotationOpacity: CGFloat = 1.0
+    @Published var rectangleCornerRadiusRatio: CGFloat = 0.0
+    @Published var watermarkText: String = "Plane"
+    @Published var watermarkStyle: WatermarkStyle = .tiled
+    @Published var watermarkFontName: String = "PingFang SC"
+    @Published var watermarkSizeRatio: CGFloat = 0.036
+    @Published var watermarkRotationDegrees: Double = -28.0
+    @Published var watermarkOpacity: CGFloat = 0.35
+    @Published var watermarkDensity: CGFloat = 1.0
+    @Published var spotlightDarkness: CGFloat = 0.58
+    @Published var spotlightCornerRadiusRatio: CGFloat = 0.08
+    @Published var mosaicStyle: MosaicStyle = .pixellate
+    @Published var mosaicPixelScaleRatio: CGFloat = 0.024
+    @Published var eraserMode: EraserMode = .stroke
+    @Published var eraserWidthRatio: CGFloat = 0.03
+    @Published var textFontName: String = "PingFang SC"
+    @Published var textFontSizeRatio: CGFloat = 0.034
+    @Published var textIsBold: Bool = false
+    @Published var textIsItalic: Bool = false
+    @Published var textHasBackground: Bool = false
+    @Published var stepNumberStyle: StepNumberStyle = .filledCircle
+    @Published var nextStepNumber: Int = 1
+
+    /// 内联文本标注编辑态（点击画布添加文字）
+    @Published var pendingTextAnnotationOrigin: CGPoint? = nil
+    @Published var pendingTextDraft: String = ""
+
+    /// 裁剪状态（作用于选中图片）
     @Published var draftCropRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
     @Published var cropAspectPreset: CropAspectPreset = .free
     @Published var isCropAspectPortrait: Bool = false
+    @Published var isRemovingBackground: Bool = false
 
-    /// 供 PictureAdjustmentHost 使用的实时缩略图/直方图/通道状态
+    /// 页面导出压缩与体积估算（来自原「规格」标签）
+    @Published var compressionSpec: PDFExportCompressionSpec = PDFExportCompressionSpec()
+    @Published var estimatedPDFByteCount: Int? = nil
+    @Published var isEstimatingPDFSize: Bool = false
+
+    /// 供 PictureAdjustmentHost 使用的实时资源
     @Published var filterThumbnails: [PhotoFilterPreset: CGImage] = [:]
     @Published var lightScrubStrip: [CGImage] = []
     @Published var colorScrubStrip: [CGImage] = []
@@ -250,13 +367,18 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     @Published var selectedLevelsChannel: AdjustChannel = .rgb
     @Published var selectedSelectiveColorTarget: SelectiveColorTarget = .red
 
+    /// 来源文件夹信息（供本 App 内「插图」默认多选当前文件夹图片 & 一键保存 PDF）
+    let currentFolderURL: URL?
+    let folderImageEntries: [PhotoEntry]
     @Published var suggestedDocumentName: String = "Plane-文档"
+    @Published var lastSavedPDFURL: URL? = nil
     @Published var statusToast: String? = nil
 
     private struct Snapshot {
         let pages: [PDFStudioPage]
         let selectedPageID: UUID
         let selectedImageID: UUID?
+        let selectedAnnotationID: UUID?
     }
 
     private var undoStack: [Snapshot] = []
@@ -264,21 +386,32 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     private var isDraggingContinuousEdit: Bool = false
     private var continuousEditPreSnapshot: Snapshot? = nil
     private var assetRefreshTask: Task<Void, Never>? = nil
+    private var sizeEstimateTask: Task<Void, Never>? = nil
     private var toastTask: Task<Void, Never>? = nil
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var supportsCanvasSampling: Bool { false }
 
+    var isCurrentSelectedOrPageDirty: Bool {
+        if let sel = selectedImage, !sel.editState.isClean { return true }
+        if let page = currentPage, !page.annotations.isEmpty { return true }
+        return false
+    }
+
     init(
         initialImage: CGImage,
         title: String,
         sourceURL: URL?,
+        currentFolderURL: URL?,
+        folderImageEntries: [PhotoEntry],
         initialEditState: ImageEditState = ImageEditState(),
         defaultPreset: PDFPageSizePreset = .a4
     ) {
         let baseName = URL(fileURLWithPath: title).deletingPathExtension().lastPathComponent
         self.suggestedDocumentName = baseName.isEmpty ? "Plane-文档" : baseName
+        self.currentFolderURL = currentFolderURL ?? sourceURL?.deletingLastPathComponent()
+        self.folderImageEntries = folderImageEntries.filter { $0.mediaKind == .image && $0.url != nil }
 
         let pageID = UUID()
         var page = PDFStudioPage(
@@ -286,7 +419,8 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             sizePreset: defaultPreset,
             orientation: .portrait,
             marginPt: 28,
-            items: []
+            items: [],
+            annotations: []
         )
         var item = PDFPlacedImageItem(
             title: title,
@@ -307,10 +441,12 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
         syncDraftCropToSelectedImage()
         refreshSelectedImageEditorAssets()
+        refreshEstimatedPDFSize(debounced: false)
     }
 
     deinit {
         assetRefreshTask?.cancel()
+        sizeEstimateTask?.cancel()
         toastTask?.cancel()
     }
 
@@ -326,7 +462,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
     }
 
-    // MARK: - 当前页与当前选中图片访问器
+    // MARK: - 当前页、图片与标注访问器
 
     var selectedPageIndex: Int {
         pages.firstIndex(where: { $0.id == selectedPageID }) ?? 0
@@ -349,6 +485,21 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
     var hasSelectedImage: Bool {
         selectedImage != nil
+    }
+
+    var selectedAnnotation: AnnotationItem? {
+        guard let page = currentPage, let id = selectedAnnotationID else { return nil }
+        return page.annotations.first(where: { $0.id == id })
+    }
+
+    var canBringSelectedForward: Bool {
+        guard let page = currentPage, let idx = selectedImageIndex else { return false }
+        return idx + 1 < page.items.count
+    }
+
+    var canSendSelectedBackward: Bool {
+        guard let idx = selectedImageIndex else { return false }
+        return idx > 0
     }
 
     // MARK: - PictureAdjustmentHost 一致性实现（作用于当前选中图片）
@@ -423,12 +574,19 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func resetSelectedImageAllEdits() {
-        guard selectedImage != nil else { return }
-        mutateSelectedImage(recordUndo: true, keepFrameAspect: true) { target in
-            target.editState = ImageEditState()
+        guard isCurrentSelectedOrPageDirty else { return }
+        recordUndoPoint()
+        if let idx = selectedImageIndex, pages.indices.contains(selectedPageIndex) {
+            pages[selectedPageIndex].items[idx].editState = ImageEditState()
+            pages[selectedPageIndex].items[idx].rerender()
+            syncDraftCropToSelectedImage()
         }
-        syncDraftCropToSelectedImage()
-        showToast("已还原选中图片的全部编辑")
+        if pages.indices.contains(selectedPageIndex), !pages[selectedPageIndex].annotations.isEmpty {
+            pages[selectedPageIndex].annotations.removeAll()
+            selectedAnnotationID = nil
+        }
+        refreshEstimatedPDFSize(debounced: true)
+        showToast("已还原编辑与当前页标注")
     }
 
     func applyAdjustmentMutation(_ mutate: (inout ColorAdjustments) -> Void, recordUndo: Bool) {
@@ -452,6 +610,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             isDraggingContinuousEdit = false
             continuousEditPreSnapshot = nil
             refreshHistogramOnly()
+            refreshEstimatedPDFSize(debounced: true)
         }
     }
 
@@ -470,7 +629,121 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
     }
 
-    // MARK: - 裁剪 / 旋转 / 翻转 / 透视（仅对当前选中图片生效）
+    // MARK: - 全页标注管理（与高级编辑标注功能保持一致）
+
+    func selectAnnotationTool(_ tool: AnnotationTool) {
+        if tool == .insertImage {
+            activeAnnotationTool = .select
+            promptInsertImagesFromDisk(asSeparatePages: false)
+            return
+        }
+        activeAnnotationTool = tool
+        if tool != .select {
+            selectedAnnotationID = nil
+        }
+    }
+
+    func addPageAnnotation(_ item: AnnotationItem) {
+        guard pages.indices.contains(selectedPageIndex) else { return }
+        recordUndoPoint()
+        pages[selectedPageIndex].annotations.append(item)
+        if case .stepNumber(_, let num, _, _, _) = item.kind {
+            nextStepNumber = max(nextStepNumber, num + 1)
+        }
+        refreshEstimatedPDFSize(debounced: true)
+    }
+
+    func updateSelectedAnnotation(_ mutate: (inout AnnotationItem) -> Void, recordUndo: Bool = true) {
+        guard pages.indices.contains(selectedPageIndex),
+              let annID = selectedAnnotationID,
+              let idx = pages[selectedPageIndex].annotations.firstIndex(where: { $0.id == annID }) else { return }
+        if recordUndo { recordUndoPoint() }
+        mutate(&pages[selectedPageIndex].annotations[idx])
+    }
+
+    func deleteAnnotation(id: UUID) {
+        guard pages.indices.contains(selectedPageIndex) else { return }
+        recordUndoPoint()
+        pages[selectedPageIndex].annotations.removeAll { $0.id == id }
+        if selectedAnnotationID == id {
+            selectedAnnotationID = nil
+        }
+        refreshEstimatedPDFSize(debounced: true)
+    }
+
+    func deleteSelectedAnnotationOrImage() {
+        if let annID = selectedAnnotationID {
+            deleteAnnotation(id: annID)
+            showToast("已删除标注")
+        } else if hasSelectedImage {
+            deleteSelectedImage()
+        }
+    }
+
+    func placeStepNumberAnnotation(at normPoint: CGPoint) {
+        let num = nextStepNumber
+        let item = AnnotationItem(
+            kind: .stepNumber(
+                center: normPoint,
+                number: num,
+                style: stepNumberStyle,
+                fontName: textFontName,
+                sizeRatio: 0.036
+            ),
+            color: annotationColor,
+            lineWidthRatio: annotationLineWidthRatio,
+            lineStyle: .solid,
+            opacity: annotationOpacity
+        )
+        addPageAnnotation(item)
+    }
+
+    func placeWatermarkOnCurrentPage() {
+        let trimmed = watermarkText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let item = AnnotationItem(
+            kind: .watermark(
+                rect: CGRect(x: 0.06, y: 0.06, width: 0.88, height: 0.88),
+                text: trimmed,
+                style: watermarkStyle,
+                fontName: watermarkFontName,
+                sizeRatio: watermarkSizeRatio,
+                rotationDegrees: watermarkRotationDegrees,
+                density: watermarkDensity
+            ),
+            color: annotationColor,
+            lineWidthRatio: 0.004,
+            lineStyle: .solid,
+            opacity: watermarkOpacity
+        )
+        addPageAnnotation(item)
+        showToast("已添加页面水印")
+    }
+
+    func commitPendingTextAnnotation() {
+        guard let origin = pendingTextAnnotationOrigin else { return }
+        let trimmed = pendingTextDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingTextAnnotationOrigin = nil
+        pendingTextDraft = ""
+        guard !trimmed.isEmpty else { return }
+        let item = AnnotationItem(
+            kind: .text(
+                origin: origin,
+                text: trimmed,
+                fontName: textFontName,
+                fontSize: textFontSizeRatio,
+                isBold: textIsBold,
+                isItalic: textIsItalic
+            ),
+            color: annotationColor,
+            lineWidthRatio: annotationLineWidthRatio,
+            lineStyle: .solid,
+            opacity: annotationOpacity
+        )
+        addPageAnnotation(item)
+    }
+
+    // MARK: - 裁剪 / 旋转 / 翻转 / 透视 / 智能抠图（仅对当前选中图片生效）
 
     func rotateSelectedLeft90() {
         mutateSelectedImage(recordUndo: true, keepFrameAspect: true) { item in
@@ -546,7 +819,6 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         guard let targetRatio else { return }
         let cx = draftCropRect.midX
         let cy = draftCropRect.midY
-        // 在归一化坐标中，w_norm * baseAspect / h_norm == targetRatio => w_norm / h_norm == targetRatio / baseAspect
         let normRatio = targetRatio / max(0.05, baseAspect)
         var w = draftCropRect.width
         var h = w / max(0.05, normRatio)
@@ -593,6 +865,63 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         showToast("已重置选中图片的裁剪与角度")
     }
 
+    func toggleRemoveBackgroundSelectedImage() {
+        guard let item = selectedImage, !isRemovingBackground else { return }
+        if item.editState.isBackgroundRemoved {
+            mutateSelectedImage(recordUndo: true) { target in
+                target.editState.isBackgroundRemoved = false
+            }
+            showToast("已恢复原始背景")
+            return
+        }
+        if item.removedBGCGImage != nil {
+            mutateSelectedImage(recordUndo: true) { target in
+                target.editState.isBackgroundRemoved = true
+            }
+            showToast("已移除背景")
+            return
+        }
+        let targetID = item.id
+        let cg = item.originalCGImage
+        isRemovingBackground = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let masked = Self.performVisionSubjectCutout(cgImage: cg)
+            await MainActor.run {
+                guard let self else { return }
+                self.isRemovingBackground = false
+                guard let masked else {
+                    self.showToast("未能识别到可抠出的主体")
+                    return
+                }
+                guard self.pages.indices.contains(self.selectedPageIndex),
+                      let idx = self.pages[self.selectedPageIndex].items.firstIndex(where: { $0.id == targetID }) else { return }
+                self.recordUndoPoint()
+                self.pages[self.selectedPageIndex].items[idx].removedBGCGImage = masked
+                self.pages[self.selectedPageIndex].items[idx].editState.isBackgroundRemoved = true
+                self.pages[self.selectedPageIndex].items[idx].rerender()
+                self.showToast("已移除背景")
+            }
+        }
+    }
+
+    private nonisolated static func performVisionSubjectCutout(cgImage: CGImage) -> CGImage? {
+        let request = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([request])
+            guard let result = request.results?.first else { return nil }
+            let maskBuffer = try result.generateMaskedImage(
+                ofInstances: result.allInstances,
+                from: handler,
+                croppedToInstancesExtent: false
+            )
+            let ci = CIImage(cvPixelBuffer: maskBuffer)
+            return ImagePipelineRenderer.shared.createCGImage(from: ci)
+        } catch {
+            return nil
+        }
+    }
+
     func syncDraftCropToSelectedImage() {
         if let crop = selectedImage?.editState.cropRect {
             draftCropRect = crop
@@ -601,14 +930,14 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
     }
 
-    /// 供裁剪模式下在画布上显示「未裁剪但已应用旋转/调色/滤镜」的底图
     func uncroppedPreviewCGImage(for item: PDFPlacedImageItem) -> CGImage {
         if item.editState.cropRect == nil {
             return item.renderedCGImage
         }
         var tempState = item.editState
         tempState.cropRect = nil
-        return ImagePipelineRenderer.shared.renderFinalCGImage(source: item.sourceCIImage, state: tempState) ?? item.renderedCGImage
+        let baseCI = (item.editState.isBackgroundRemoved ? item.removedBGCGImage.map(CIImage.init(cgImage:)) : nil) ?? item.sourceCIImage
+        return ImagePipelineRenderer.shared.renderFinalCGImage(source: baseCI, state: tempState) ?? item.renderedCGImage
     }
 
     private func uncroppedRenderedAspectRatio(for item: PDFPlacedImageItem) -> CGFloat {
@@ -619,7 +948,12 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     // MARK: - 撤销 / 重做
 
     private func captureSnapshot() -> Snapshot {
-        Snapshot(pages: pages, selectedPageID: selectedPageID, selectedImageID: selectedImageID)
+        Snapshot(
+            pages: pages,
+            selectedPageID: selectedPageID,
+            selectedImageID: selectedImageID,
+            selectedAnnotationID: selectedAnnotationID
+        )
     }
 
     private func pushUndoSnapshot(_ snap: Snapshot) {
@@ -640,8 +974,10 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         pages = prev.pages
         selectedPageID = prev.selectedPageID
         selectedImageID = prev.selectedImageID
+        selectedAnnotationID = prev.selectedAnnotationID
         syncDraftCropToSelectedImage()
         refreshSelectedImageEditorAssets()
+        refreshEstimatedPDFSize(debounced: true)
         showToast("已撤销")
     }
 
@@ -651,16 +987,19 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         pages = next.pages
         selectedPageID = next.selectedPageID
         selectedImageID = next.selectedImageID
+        selectedAnnotationID = next.selectedAnnotationID
         syncDraftCropToSelectedImage()
         refreshSelectedImageEditorAssets()
+        refreshEstimatedPDFSize(debounced: true)
         showToast("已重做")
     }
 
-    // MARK: - 页面管理（新增 / 删除 / 复制 / 排序 / 设置纸张与边距）
+    // MARK: - 页面管理
 
     func selectPage(_ id: UUID) {
         guard let page = pages.first(where: { $0.id == id }) else { return }
         selectedPageID = id
+        selectedAnnotationID = nil
         if let curImg = selectedImageID, page.items.contains(where: { $0.id == curImg }) {
             // keep
         } else {
@@ -675,7 +1014,9 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             sizePreset: template.sizePreset == .fitImage ? .a4 : template.sizePreset,
             orientation: template.orientation,
             marginPt: template.marginPt,
-            items: []
+            backgroundColor: template.backgroundColor,
+            items: [],
+            annotations: []
         )
         if let targetID = afterPageID ?? Optional(selectedPageID),
            let idx = pages.firstIndex(where: { $0.id == targetID }) {
@@ -685,6 +1026,8 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
         selectedPageID = newPage.id
         selectedImageID = nil
+        selectedAnnotationID = nil
+        refreshEstimatedPDFSize(debounced: true)
         showToast("已新增第 \(selectedPageIndex + 1) 页")
     }
 
@@ -692,9 +1035,8 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         guard let idx = pages.firstIndex(where: { $0.id == id }) else { return }
         recordUndoPoint()
         let src = pages[idx]
-        let copiedItems = src.items.map { item -> PDFPlacedImageItem in
-            var copy = item
-            copy = PDFPlacedImageItem(
+        let copiedItems = src.items.map { item in
+            PDFPlacedImageItem(
                 id: UUID(),
                 title: item.title,
                 sourceURL: item.sourceURL,
@@ -702,18 +1044,21 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                 editState: item.editState,
                 normalizedFrame: item.normalizedFrame
             )
-            return copy
         }
         let copyPage = PDFStudioPage(
             id: UUID(),
             sizePreset: src.sizePreset,
             orientation: src.orientation,
             marginPt: src.marginPt,
-            items: copiedItems
+            backgroundColor: src.backgroundColor,
+            items: copiedItems,
+            annotations: src.annotations
         )
         pages.insert(copyPage, at: idx + 1)
         selectedPageID = copyPage.id
         selectedImageID = copyPage.items.first?.id
+        selectedAnnotationID = nil
+        refreshEstimatedPDFSize(debounced: true)
         showToast("已复制页面")
     }
 
@@ -727,6 +1072,8 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         let safeIdx = min(idx, pages.count - 1)
         selectedPageID = pages[safeIdx].id
         selectedImageID = pages[safeIdx].items.first?.id
+        selectedAnnotationID = nil
+        refreshEstimatedPDFSize(debounced: true)
         showToast("已删除页面")
     }
 
@@ -749,6 +1096,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             pages[idx].orientation = .landscape
         }
         refitSingleImageIfOnlyOne(onPageIndex: idx)
+        refreshEstimatedPDFSize(debounced: true)
     }
 
     func setCurrentPageOrientation(_ orientation: PDFPageOrientation) {
@@ -766,6 +1114,55 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         pages[selectedPageIndex].marginPt = max(0, min(72, marginPt))
     }
 
+    func setCurrentPageBackgroundColor(_ color: RGBAColor, recordUndo: Bool = true) {
+        guard pages.indices.contains(selectedPageIndex) else { return }
+        if recordUndo { recordUndoPoint() }
+        pages[selectedPageIndex].backgroundColor = color
+    }
+
+    func applyCurrentBackgroundColorToAllPages() {
+        guard let cur = currentPage else { return }
+        recordUndoPoint()
+        for i in pages.indices {
+            pages[i].backgroundColor = cur.backgroundColor
+        }
+        showToast("已将页面背景色应用到全部 \(pages.count) 页")
+    }
+
+    private final class PageBackgroundColorPanelBridge: NSObject {
+        let onColorPicked: (RGBAColor) -> Void
+
+        init(onColorPicked: @escaping (RGBAColor) -> Void) {
+            self.onColorPicked = onColorPicked
+        }
+
+        func present(initialColor: RGBAColor) {
+            let panel = NSColorPanel.shared
+            panel.showsAlpha = false
+            panel.color = initialColor.nsColor
+            panel.setTarget(self)
+            panel.setAction(#selector(colorChanged(_:)))
+            panel.orderFront(nil)
+        }
+
+        @objc func colorChanged(_ sender: NSColorPanel) {
+            onColorPicked(RGBAColor(nsColor: sender.color))
+        }
+    }
+
+    private var pageBgColorPanelBridge: PageBackgroundColorPanelBridge? = nil
+
+    func openSystemColorPanelForPageBackground() {
+        let initial = currentPage?.backgroundColor ?? RGBAColor(red: 1, green: 1, blue: 1, alpha: 1)
+        let bridge = PageBackgroundColorPanelBridge { [weak self] picked in
+            Task { @MainActor [weak self] in
+                self?.setCurrentPageBackgroundColor(picked, recordUndo: false)
+            }
+        }
+        pageBgColorPanelBridge = bridge
+        bridge.present(initialColor: initial)
+    }
+
     func applyCurrentPageSetupToAllPages() {
         guard let cur = currentPage else { return }
         recordUndoPoint()
@@ -773,9 +1170,22 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             pages[i].sizePreset = cur.sizePreset
             pages[i].orientation = cur.orientation
             pages[i].marginPt = cur.marginPt
+            pages[i].backgroundColor = cur.backgroundColor
             refitSingleImageIfOnlyOne(onPageIndex: i)
         }
+        refreshEstimatedPDFSize(debounced: true)
         showToast("已将「\(cur.sizeSummaryText)」应用到全部 \(pages.count) 页")
+    }
+
+    func updateCompressionSpec(_ mutate: (inout PDFExportCompressionSpec) -> Void) {
+        mutate(&compressionSpec)
+        refreshEstimatedPDFSize(debounced: true)
+    }
+
+    func resetCompressionSpec() {
+        compressionSpec = PDFExportCompressionSpec()
+        refreshEstimatedPDFSize(debounced: false)
+        showToast("已重置页面压缩规格")
     }
 
     private func refitSingleImageIfOnlyOne(onPageIndex idx: Int) {
@@ -789,30 +1199,21 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         )
     }
 
-    // MARK: - 插入图片（插入到当前页 / 批量导入为多页）
+    // MARK: - 插入图片（本 App 当前文件夹多选导入 / 外部文件浏览 / 拖拽导入）
 
-    func promptInsertImagesToCurrentPage() {
-        let urls = pickImageURLs(prompt: "插入到此页", message: "选择要插入到当前 PDF 页面的图片（可多选）")
-        guard !urls.isEmpty else { return }
-        insertImages(from: urls, asSeparatePages: false)
-    }
-
-    func promptImportImagesAsNewPages() {
-        let urls = pickImageURLs(prompt: "导入为多页", message: "选择的每张图片将自动创建为一个独立页面")
-        guard !urls.isEmpty else { return }
-        insertImages(from: urls, asSeparatePages: true)
-    }
-
-    private func pickImageURLs(prompt: String, message: String) -> [URL] {
+    func promptInsertImagesFromDisk(asSeparatePages: Bool = false) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.image]
-        panel.prompt = prompt
-        panel.message = message
-        guard panel.runModal() == .OK else { return [] }
-        return panel.urls
+        panel.prompt = asSeparatePages ? "导入为多页" : "插入到此页"
+        panel.message = asSeparatePages ? "选择的每张图片将自动创建为一个独立页面" : "选择要插入到当前 PDF 页面的图片（可多选）"
+        if let dir = currentFolderURL {
+            panel.directoryURL = dir
+        }
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        insertImages(from: panel.urls, asSeparatePages: asSeparatePages)
     }
 
     func insertImages(from urls: [URL], asSeparatePages: Bool) {
@@ -839,7 +1240,9 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                     sizePreset: template.sizePreset,
                     orientation: template.orientation,
                     marginPt: template.marginPt,
-                    items: []
+                    backgroundColor: template.backgroundColor,
+                    items: [],
+                    annotations: []
                 )
                 var item = PDFPlacedImageItem(
                     title: url.lastPathComponent,
@@ -859,6 +1262,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             }
             selectedPageID = lastPageID
             selectedImageID = lastItemID
+            refreshEstimatedPDFSize(debounced: true)
             showToast("已导入 \(loaded.count) 页新图片")
         } else {
             guard pages.indices.contains(selectedPageIndex) else { return }
@@ -881,27 +1285,27 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                         marginPt: margin
                     )
                 } else {
-                    // 多图插入时以适中比例错开居中放置，方便自由拖拽排布
                     var rect = Self.fittedNormalizedFrame(
                         imageAspect: item.effectiveAspectRatio,
                         pageSize: pageSize,
                         marginPt: margin,
-                        maxCoverage: 0.56
+                        maxCoverage: 0.54
                     )
-                    let shift = CGFloat((existingCount + offsetIdx) % 5) * 0.03
-                    rect.origin.x = min(1.0 - rect.width - 0.02, max(0.02, rect.origin.x + shift - 0.03))
-                    rect.origin.y = min(1.0 - rect.height - 0.02, max(0.02, rect.origin.y + shift - 0.03))
+                    let shift = CGFloat((existingCount + offsetIdx) % 6) * 0.035
+                    rect.origin.x = min(1.0 - rect.width - 0.02, max(0.02, rect.origin.x + shift - 0.04))
+                    rect.origin.y = min(1.0 - rect.height - 0.02, max(0.02, rect.origin.y + shift - 0.04))
                     item.normalizedFrame = rect
                 }
                 pages[idx].items.append(item)
                 lastID = item.id
             }
             selectedImageID = lastID
+            refreshEstimatedPDFSize(debounced: true)
             showToast("已插入 \(loaded.count) 张图片到当前页")
         }
     }
 
-    // MARK: - 选中图片移动、缩放、对齐、层级与删除
+    // MARK: - 选中图片移动、对齐、层级与删除
 
     func updateImageFrame(itemID: UUID, newFrame: CGRect, recordUndo: Bool) {
         guard pages.indices.contains(selectedPageIndex) else { return }
@@ -914,27 +1318,6 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         pages[selectedPageIndex].items[itemIdx].normalizedFrame = CGRect(
             x: clampedX, y: clampedY, width: clampedW, height: clampedH
         )
-    }
-
-    func scaleSelectedImageWidth(to widthFraction: CGFloat, recordUndo: Bool) {
-        guard pages.indices.contains(selectedPageIndex),
-              let itemIdx = selectedImageIndex else { return }
-        if recordUndo { recordUndoPoint() }
-        let page = pages[selectedPageIndex]
-        let item = page.items[itemIdx]
-        let pageAspect = page.pageAspectRatio
-        let imgAspect = item.effectiveAspectRatio
-        let newW = max(0.08, min(1.0, widthFraction))
-        let newH = newW * (pageAspect / max(0.05, imgAspect))
-        let cx = item.normalizedFrame.midX
-        let cy = item.normalizedFrame.midY
-        let newRect = CGRect(
-            x: max(0, min(1 - newW, cx - newW * 0.5)),
-            y: max(0, min(1 - newH, cy - newH * 0.5)),
-            width: newW,
-            height: newH
-        )
-        pages[selectedPageIndex].items[itemIdx].normalizedFrame = newRect
     }
 
     func alignSelectedImage(_ action: PDFImageAlignAction) {
@@ -991,6 +1374,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
               itemIdx + 1 < pages[selectedPageIndex].items.count else { return }
         recordUndoPoint()
         pages[selectedPageIndex].items.swapAt(itemIdx, itemIdx + 1)
+        showToast("已上移一层")
     }
 
     func sendSelectedImageBackward() {
@@ -999,6 +1383,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
               itemIdx > 0 else { return }
         recordUndoPoint()
         pages[selectedPageIndex].items.swapAt(itemIdx, itemIdx - 1)
+        showToast("已下移一层")
     }
 
     func duplicateSelectedImage() {
@@ -1019,6 +1404,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         )
         pages[selectedPageIndex].items.append(copy)
         selectedImageID = copy.id
+        refreshEstimatedPDFSize(debounced: true)
         showToast("已复制选中图片")
     }
 
@@ -1028,10 +1414,11 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         recordUndoPoint()
         pages[selectedPageIndex].items.remove(at: itemIdx)
         selectedImageID = pages[selectedPageIndex].items.last?.id
-        showToast("已移除图片")
+        refreshEstimatedPDFSize(debounced: true)
+        showToast("已移除选中图片")
     }
 
-    // MARK: - 内部渲染与辅助资源更新
+    // MARK: - 内部渲染与估算
 
     private func mutateSelectedImage(
         recordUndo: Bool,
@@ -1054,7 +1441,6 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
         if keepFrameAspect {
             let newAspect = pages[selectedPageIndex].items[itemIdx].effectiveAspectRatio
-            // 保持近似视觉面积，根据新长宽比自动更新页面上的外框比例
             let normRatio = newAspect / max(0.05, pageAspect)
             var newW = sqrt(max(0.005, oldArea * normRatio))
             var newH = newW / max(0.05, normRatio)
@@ -1074,6 +1460,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
         if recordUndo {
             refreshHistogramOnly()
+            refreshEstimatedPDFSize(debounced: true)
         }
     }
 
@@ -1114,26 +1501,85 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
     }
 
-    // MARK: - 导出 PDF 与系统原生打印
+    func refreshEstimatedPDFSize(debounced: Bool = true) {
+        sizeEstimateTask?.cancel()
+        let pagesCopy = pages
+        let specCopy = compressionSpec
+        isEstimatingPDFSize = true
+        sizeEstimateTask = Task.detached(priority: .utility) { [weak self] in
+            if debounced {
+                try? await Task.sleep(nanoseconds: 220_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            let data = PDFStudioExporter.renderPDFData(pages: pagesCopy, compression: specCopy)
+            await MainActor.run {
+                guard let self, !Task.isCancelled else { return }
+                self.isEstimatingPDFSize = false
+                self.estimatedPDFByteCount = data?.count
+            }
+        }
+    }
 
-    func exportPDFWithSavePanel() {
+    // MARK: - 另存 / 直接保存 PDF / 系统打印
+
+    /// 另存为 PDF（始终弹出系统保存面板让用户选择位置与文件名）
+    func saveAsPDFWithPanel() {
         PDFStudioExporter.exportWithSavePanel(
             pages: pages,
-            suggestedName: suggestedDocumentName
+            compression: compressionSpec,
+            suggestedName: suggestedDocumentName,
+            initialDirectory: lastSavedPDFURL?.deletingLastPathComponent() ?? currentFolderURL
         ) { [weak self] result in
             switch result {
             case .success(let url):
-                self?.showToast("已导出 PDF「\(url.lastPathComponent)」")
+                self?.lastSavedPDFURL = url
+                self?.showToast("已另存 PDF「\(url.lastPathComponent)」")
             case .failure(let err):
-                self?.showToast("导出失败：\(err.localizedDescription)")
+                self?.showToast("另存失败：\(err.localizedDescription)")
             case .none:
                 break
             }
         }
     }
 
+    /// 蓝色「保存 PDF」按钮：若已有上次保存路径或当前源文件夹，直接保存至目标位置；否则弹出保存面板
+    func savePDFDirect() {
+        if let existing = lastSavedPDFURL {
+            writePDFDirectly(to: existing)
+            return
+        }
+        if let dir = currentFolderURL {
+            let fm = FileManager.default
+            var dest = dir.appendingPathComponent("\(suggestedDocumentName).pdf")
+            if fm.fileExists(atPath: dest.path) {
+                var idx = 2
+                while fm.fileExists(atPath: dest.path) {
+                    dest = dir.appendingPathComponent("\(suggestedDocumentName)-\(idx).pdf")
+                    idx += 1
+                }
+            }
+            writePDFDirectly(to: dest)
+            return
+        }
+        saveAsPDFWithPanel()
+    }
+
+    private func writePDFDirectly(to url: URL) {
+        guard let data = PDFStudioExporter.renderPDFData(pages: pages, compression: compressionSpec) else {
+            showToast("生成 PDF 数据失败")
+            return
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            lastSavedPDFURL = url
+            showToast("已保存 PDF「\(url.lastPathComponent)」")
+        } catch {
+            showToast("保存失败：\(error.localizedDescription)")
+        }
+    }
+
     func printCurrentPDFDocument() {
-        let ok = PDFStudioExporter.printPages(pages, jobTitle: suggestedDocumentName)
+        let ok = PDFStudioExporter.printPages(pages, compression: compressionSpec, jobTitle: suggestedDocumentName)
         if !ok {
             showToast("无法启动打印任务")
         }
@@ -1186,11 +1632,49 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 }
 
-// MARK: - 原生 CoreGraphics PDF 渲染与 PDFKit 打印导出器
+// MARK: - 原生 CoreGraphics PDF 渲染器（支持全页标注 + 体积压缩/DPI 重采样 + PDFKit 打印）
 
 enum PDFStudioExporter {
-    static func renderPDFData(pages: [PDFStudioPage]) -> Data? {
+    static func renderPDFData(
+        pages: [PDFStudioPage],
+        compression: PDFExportCompressionSpec = PDFExportCompressionSpec()
+    ) -> Data? {
         guard !pages.isEmpty else { return nil }
+
+        if compression.compressionMode == .targetFileSize {
+            let targetBytes = max(30 * 1024, compression.targetMaxKilobytes * 1024)
+            // 先试高画质，再二分搜索质量与适度降采样以满足目标体积上限
+            let highTry = buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI, jpegQuality: 0.90)
+            if let highTry, highTry.count <= targetBytes {
+                return highTry
+            }
+            var lowQ: Double = 0.16
+            var highQ: Double = 0.88
+            var bestData: Data? = nil
+            for _ in 0..<6 {
+                let midQ = (lowQ + highQ) * 0.5
+                if let attempt = buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI ?? 180, jpegQuality: midQ) {
+                    if attempt.count <= targetBytes {
+                        bestData = attempt
+                        lowQ = midQ
+                    } else {
+                        highQ = midQ
+                    }
+                }
+            }
+            if let bestData { return bestData }
+            return buildPDFData(pages: pages, dpiCap: min(compression.resolution.maxDPI ?? 120, 120), jpegQuality: 0.25)
+        } else {
+            let q: Double? = (compression.hasCustomQuality && compression.quality < 0.99) ? compression.quality : nil
+            return buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI, jpegQuality: q)
+        }
+    }
+
+    private static func buildPDFData(
+        pages: [PDFStudioPage],
+        dpiCap: CGFloat?,
+        jpegQuality: Double?
+    ) -> Data? {
         let mutableData = NSMutableData()
         guard let consumer = CGDataConsumer(data: mutableData as CFMutableData) else {
             return nil
@@ -1209,11 +1693,11 @@ enum PDFStudioExporter {
             ]
             ctx.beginPDFPage(pageInfo as CFDictionary)
 
-            // 白色纸张底色
-            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            // 纸张背景底色（默认纯白，支持每页独立自定义颜色）
+            ctx.setFillColor(page.backgroundColor.cgColor)
             ctx.fill(pageBox)
 
-            // 按图层顺序绘制全部放置图片（左上角归一化坐标 -> PDF 左下角坐标系）
+            // 1. 绘制放置图片（左上角归一化坐标 -> PDF 左下角坐标系）
             ctx.interpolationQuality = .high
             for item in page.items {
                 let norm = item.normalizedFrame
@@ -1222,7 +1706,56 @@ enum PDFStudioExporter {
                 let drawX = norm.minX * pageBox.width
                 let drawY = pageBox.height - (norm.minY * pageBox.height) - drawH
                 let drawRect = CGRect(x: drawX, y: drawY, width: drawW, height: drawH)
-                ctx.draw(item.renderedCGImage, in: drawRect)
+
+                let prepared = prepareImageForPDF(
+                    item.renderedCGImage,
+                    drawSizePoints: CGSize(width: drawW, height: drawH),
+                    dpiCap: dpiCap,
+                    jpegQuality: jpegQuality
+                )
+                ctx.draw(prepared, in: drawRect)
+            }
+
+            // 2. 绘制全页标注（翻转 Y 轴至左上角原点坐标系以直接复用 AnnotationRenderer）
+            if !page.annotations.isEmpty {
+                ctx.saveGState()
+                ctx.translateBy(x: 0, y: pageBox.height)
+                ctx.scaleBy(x: 1, y: -1)
+                let targetRect = CGRect(origin: .zero, size: pageBox.size)
+
+                // 如果存在马赛克标注，生成本页的轻量化合成底图用于局部马赛克采样
+                var mosaicBase: CGImage? = nil
+                if page.annotations.contains(where: { if case .mosaic = $0.kind { return true }; return false }) {
+                    mosaicBase = rasterizePageImagesOnly(page: page, scale: 1.5)
+                }
+
+                for ann in page.annotations {
+                    if case .mosaic(_, _, let scaleRatio, let style) = ann.kind {
+                        let pix = mosaicBase.flatMap {
+                            ImagePipelineRenderer.shared.createMosaicCGImage(from: $0, pixelScaleRatio: scaleRatio, style: style)
+                        }
+                        AnnotationRenderer.draw(item: ann, in: ctx, imageDrawRect: targetRect, pixelatedCGImage: pix, isSelected: false)
+                    }
+                }
+
+                let hasInk = page.annotations.contains(where: { $0.participatesInInkLayer })
+                if hasInk {
+                    ctx.beginTransparencyLayer(in: targetRect, auxiliaryInfo: nil)
+                    for ann in page.annotations where ann.participatesInInkLayer {
+                        AnnotationRenderer.draw(item: ann, in: ctx, imageDrawRect: targetRect, pixelatedCGImage: nil, isSelected: false)
+                    }
+                    ctx.endTransparencyLayer()
+                }
+
+                AnnotationRenderer.drawSpotlightVeil(items: page.annotations, in: ctx, imageDrawRect: targetRect)
+
+                for ann in page.annotations {
+                    if case .mosaic = ann.kind { continue }
+                    if case .spotlight = ann.kind { continue }
+                    if ann.participatesInInkLayer { continue }
+                    AnnotationRenderer.draw(item: ann, in: ctx, imageDrawRect: targetRect, pixelatedCGImage: nil, isSelected: false)
+                }
+                ctx.restoreGState()
             }
 
             ctx.endPDFPage()
@@ -1232,6 +1765,83 @@ enum PDFStudioExporter {
         return mutableData as Data
     }
 
+    private static func rasterizePageImagesOnly(page: PDFStudioPage, scale: CGFloat) -> CGImage? {
+        let size = page.pageSizePoints
+        let w = max(32, Int((size.width * scale).rounded()))
+        let h = max(32, Int((size.height * scale).rounded()))
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.setFillColor(page.backgroundColor.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        for item in page.items {
+            let n = item.normalizedFrame
+            let rw = n.width * CGFloat(w)
+            let rh = n.height * CGFloat(h)
+            let rx = n.minX * CGFloat(w)
+            let ry = CGFloat(h) - n.minY * CGFloat(h) - rh
+            ctx.draw(item.renderedCGImage, in: CGRect(x: rx, y: ry, width: rw, height: rh))
+        }
+        return ctx.makeImage()
+    }
+
+    private static func prepareImageForPDF(
+        _ image: CGImage,
+        drawSizePoints: CGSize,
+        dpiCap: CGFloat?,
+        jpegQuality: Double?
+    ) -> CGImage {
+        var working = image
+
+        // 1. 若设定了 DPI 上限，按实际排布物理尺寸进行高质量降采样
+        if let dpi = dpiCap {
+            let targetW = max(32, Int((drawSizePoints.width / 72.0 * dpi).rounded()))
+            let targetH = max(32, Int((drawSizePoints.height / 72.0 * dpi).rounded()))
+            if working.width > targetW || working.height > targetH {
+                let scale = min(CGFloat(targetW) / CGFloat(max(1, working.width)),
+                                CGFloat(targetH) / CGFloat(max(1, working.height)))
+                let nw = max(16, Int((CGFloat(working.width) * scale).rounded()))
+                let nh = max(16, Int((CGFloat(working.height) * scale).rounded()))
+                let cs = working.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+                if let ctx = CGContext(
+                    data: nil, width: nw, height: nh, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.interpolationQuality = .high
+                    ctx.draw(working, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+                    if let resized = ctx.makeImage() {
+                        working = resized
+                    }
+                }
+            }
+        }
+
+        // 2. 若启用有损压缩画质，重编码为 JPEG 嵌入 PDF 流（若图片本身无透明通道）
+        if let q = jpegQuality {
+            let hasAlpha: Bool = {
+                switch working.alphaInfo {
+                case .first, .last, .premultipliedFirst, .premultipliedLast: return true
+                default: return false
+                }
+            }()
+            if !hasAlpha {
+                let data = NSMutableData()
+                if let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dest, working, [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary)
+                    if CGImageDestinationFinalize(dest),
+                       let provider = CGDataProvider(data: data as CFData),
+                       let jpegCG = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) {
+                        working = jpegCG
+                    }
+                }
+            }
+        }
+
+        return working
+    }
+
     static func writeSinglePagePDF(
         cgImage: CGImage,
         preset: PDFPageSizePreset,
@@ -1239,7 +1849,7 @@ enum PDFStudioExporter {
         marginPt: CGFloat,
         to url: URL
     ) throws {
-        var page = PDFStudioPage(sizePreset: preset, orientation: orientation, marginPt: marginPt, items: [])
+        var page = PDFStudioPage(sizePreset: preset, orientation: orientation, marginPt: marginPt, items: [], annotations: [])
         var item = PDFPlacedImageItem(title: url.lastPathComponent, originalCGImage: cgImage)
         item.normalizedFrame = PDFStudioState.fittedNormalizedFrame(
             imageAspect: item.effectiveAspectRatio,
@@ -1256,7 +1866,9 @@ enum PDFStudioExporter {
     @MainActor
     static func exportWithSavePanel(
         pages: [PDFStudioPage],
+        compression: PDFExportCompressionSpec = PDFExportCompressionSpec(),
         suggestedName: String,
+        initialDirectory: URL? = nil,
         completion: @escaping (Result<URL, Error>?) -> Void
     ) {
         let panel = NSSavePanel()
@@ -1264,13 +1876,16 @@ enum PDFStudioExporter {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(suggestedName).pdf"
         panel.prompt = "导出 PDF"
+        if let dir = initialDirectory {
+            panel.directoryURL = dir
+        }
 
         let handle: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else {
                 completion(nil)
                 return
             }
-            guard let data = renderPDFData(pages: pages) else {
+            guard let data = renderPDFData(pages: pages, compression: compression) else {
                 completion(.failure(NSError(domain: "Plane.PDFExport", code: -2, userInfo: [NSLocalizedDescriptionKey: "生成 PDF 失败"])))
                 return
             }
@@ -1291,8 +1906,12 @@ enum PDFStudioExporter {
 
     @MainActor
     @discardableResult
-    static func printPages(_ pages: [PDFStudioPage], jobTitle: String) -> Bool {
-        guard let data = renderPDFData(pages: pages),
+    static func printPages(
+        _ pages: [PDFStudioPage],
+        compression: PDFExportCompressionSpec = PDFExportCompressionSpec(),
+        jobTitle: String
+    ) -> Bool {
+        guard let data = renderPDFData(pages: pages, compression: compression),
               let pdfDoc = PDFDocument(data: data) else {
             return false
         }
