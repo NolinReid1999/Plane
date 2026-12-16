@@ -196,7 +196,7 @@ final class AppViewModel: ObservableObject {
                 LiteViewMemoryReclaimer.reclaimNow()
             } else {
                 isMultiSelectMode = false
-                if !entries.isEmpty {
+                if !isCollageMode && !isPDFStudioMode && !entries.isEmpty {
                     let safeIdx = min(max(0, currentIndex), entries.count - 1)
                     let target = entries[safeIdx]
                     if target.mediaKind == .video {
@@ -523,8 +523,14 @@ final class AppViewModel: ObservableObject {
     @Published var isCollageSnapEnabled: Bool = true
     @Published var activeCollageTemplate: CollageLayoutTemplate? = .autoCompact
     @Published var collageCanvasSize: CGSize = .zero
+    private var collageRenderRevision: Int = 0
     private var wasInGridBeforeCollage: Bool = false
     private var preCollageCurrentIndex: Int = 0
+
+    // 多页 PDF 高级排版与编辑模式状态
+    @Published var isPDFStudioMode: Bool = false
+    @Published var pdfStudioState: PDFStudioState? = nil
+    private var wasSidebarVisibleBeforePDFStudio: Bool = false
 
     // 顶部居中名称栏点击原位展开详情卡片状态
     @Published var isInfoExpanded: Bool = false
@@ -1156,6 +1162,8 @@ final class AppViewModel: ObservableObject {
         isVideoEditMode = false
         isAnnotationMode = false
         isAdvancedEditMode = false
+        isPDFStudioMode = false
+        pdfStudioState = nil
         isCollageMode = false
         collageItems.removeAll()
         selectedCollageImageID = nil
@@ -1906,7 +1914,7 @@ final class AppViewModel: ObservableObject {
             let ci = ImageCacheService.shared.loadCIImage(for: entry)
             DispatchQueue.main.async {
                 guard let self else { return }
-                guard !self.isGridMode, self.currentEntry?.id == entry.id else {
+                guard !self.isGridMode, !self.isCollageMode, !self.isPDFStudioMode, self.currentEntry?.id == entry.id else {
                     if self.loadingEntryID == entry.id {
                         self.loadingEntryID = nil
                     }
@@ -2092,6 +2100,7 @@ final class AppViewModel: ObservableObject {
         selectedCollageImageID = layout.items.first?.id
         isCollageSnapEnabled = true
         isCollageMode = true
+        loadingEntryID = nil
         isGridMode = false
         isAnnotationMode = false
         isAdvancedEditMode = true
@@ -2124,7 +2133,8 @@ final class AppViewModel: ObservableObject {
             originalUnbakedSourceCIImage = ci
         }
         uneditedCGImageCache = compositeCG
-        let collageRenderID = "__collage__\(collageItems.count)_\(Int(collageCanvasSize.width))x\(Int(collageCanvasSize.height))"
+        collageRenderRevision &+= 1
+        let collageRenderID = "__collage__r\(collageRenderRevision)_\(collageItems.count)_\(Int(collageCanvasSize.width))x\(Int(collageCanvasSize.height))"
         renderedEntryID = collageRenderID
         uneditedCacheEntryID = collageRenderID
         loadedAdjustAssetsEntryID = nil
@@ -4704,12 +4714,291 @@ final class AppViewModel: ObservableObject {
                 }
             }
         }
-
         if let window = NSApp.keyWindow ?? NSApp.windows.first {
             panel.beginSheetModal(for: window, completionHandler: handleSave)
         } else {
             handleSave(panel.runModal())
         }
+    }
+
+    // MARK: - 移动到目标文件夹 / 另存为 PDF（含高级多页选项）/ 打印
+
+    func moveCurrentImageToFolder() {
+        guard let current = currentEntry, let srcURL = current.url else {
+            showToast("当前图像尚未关联本地文件")
+            return
+        }
+        let openPanel = NSOpenPanel()
+        openPanel.canChooseFiles = false
+        openPanel.canChooseDirectories = true
+        openPanel.canCreateDirectories = true
+        openPanel.allowsMultipleSelection = false
+        openPanel.prompt = "移动到此处"
+        openPanel.message = "选择「\(srcURL.lastPathComponent)」要移动到的目标文件夹"
+        if let dir = currentFolderURL {
+            openPanel.directoryURL = dir
+        }
+
+        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self, response == .OK, let destFolder = openPanel.url else { return }
+            let srcParent = srcURL.deletingLastPathComponent().standardizedFileURL
+            if destFolder.standardizedFileURL == srcParent {
+                self.showToast("图片已在目标文件夹中")
+                return
+            }
+
+            let fm = FileManager.default
+            var destURL = destFolder.appendingPathComponent(srcURL.lastPathComponent)
+            if fm.fileExists(atPath: destURL.path) {
+                let alert = NSAlert()
+                alert.messageText = "目标文件夹中已存在「\(srcURL.lastPathComponent)」"
+                alert.informativeText = "请选择保留两个文件，还是替换目标位置中的现有文件。"
+                alert.addButton(withTitle: "保留两者")
+                alert.addButton(withTitle: "替换原文件")
+                alert.addButton(withTitle: "取消")
+                let choice = alert.runModal()
+                if choice == .alertThirdButtonReturn {
+                    return
+                } else if choice == .alertSecondButtonReturn {
+                    do {
+                        try fm.removeItem(at: destURL)
+                    } catch {
+                        self.showToast("替换失败：\(error.localizedDescription)")
+                        return
+                    }
+                } else {
+                    let stem = srcURL.deletingPathExtension().lastPathComponent
+                    let ext = srcURL.pathExtension
+                    var suffix = 2
+                    while fm.fileExists(atPath: destURL.path) {
+                        let name = ext.isEmpty ? "\(stem) \(suffix)" : "\(stem) \(suffix).\(ext)"
+                        destURL = destFolder.appendingPathComponent(name)
+                        suffix += 1
+                    }
+                }
+            }
+
+            do {
+                try fm.moveItem(at: srcURL, to: destURL)
+                let movedID = current.id
+                self.savedEditStatesByEntryID.removeValue(forKey: movedID)
+                self.sessionBaselineEditStates.removeValue(forKey: movedID)
+                ImageCacheService.shared.invalidateAllCaches(forEntryID: movedID)
+                self.entries.removeAll { $0.id == movedID }
+                self.selectedEntryIDs.remove(movedID)
+                self.favoriteIDs.remove(movedID)
+
+                if self.entries.isEmpty {
+                    self.clearLiveTextOCR()
+                    self.videoPlayer.stopAndRelease()
+                    self.isAnnotationMode = false
+                    self.isAdvancedEditMode = false
+                    self.sourceCIImage = nil
+                    self.renderedBaseCGImage = nil
+                    self.renderedEntryID = nil
+                    self.gridSelectedEntryID = nil
+                } else {
+                    let safeIdx = min(self.currentIndex, self.entries.count - 1)
+                    self.selectImage(at: safeIdx, savePreviousEdit: false)
+                }
+                self.showToast("已移动至「\(destFolder.lastPathComponent)」")
+            } catch {
+                self.showToast("移动失败：\(error.localizedDescription)")
+            }
+        }
+
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+            openPanel.beginSheetModal(for: window, completionHandler: handleChoice)
+        } else {
+            handleChoice(openPanel.runModal())
+        }
+    }
+
+    func printCurrentImage() {
+        commitInlineTextIfNeeded()
+        guard let source = sourceCIImage,
+              let finalCG = ImagePipelineRenderer.shared.renderFinalCGImage(source: source, state: editState) else {
+            showToast("当前没有可打印的图像")
+            return
+        }
+        let title = currentEntry?.title ?? "Plane-图像"
+        var page = PDFStudioPage(sizePreset: .a4, orientation: finalCG.width > finalCG.height ? .landscape : .portrait, marginPt: 20, items: [])
+        var item = PDFPlacedImageItem(title: title, sourceURL: currentEntry?.url, originalCGImage: finalCG)
+        item.normalizedFrame = PDFStudioState.fittedNormalizedFrame(
+            imageAspect: item.effectiveAspectRatio,
+            pageSize: page.pageSizePoints,
+            marginPt: page.marginPt
+        )
+        page.items = [item]
+        if !PDFStudioExporter.printPages([page], jobTitle: title) {
+            showToast("无法打开系统打印对话框")
+        }
+    }
+
+    func saveCurrentImageAsPDF() {
+        commitInlineTextIfNeeded()
+        guard let source = sourceCIImage,
+              let finalCG = ImagePipelineRenderer.shared.renderFinalCGImage(source: source, state: editState) else {
+            showToast("当前没有可导出的图像")
+            return
+        }
+
+        let baseName = currentEntry.map { URL(fileURLWithPath: $0.title).deletingPathExtension().lastPathComponent } ?? "Plane-图像"
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(baseName).pdf"
+        panel.prompt = "存储 PDF"
+
+        // 原生系统保存面板底部附加栏：纸张快速选择 + 「高级选项…」进入多页 PDF 排版编辑器
+        var selectedQuickPreset: PDFPageSizePreset = .a4
+        var selectedQuickOrientation: PDFPageOrientation = finalCG.width > finalCG.height ? .landscape : .portrait
+        var wantsAdvancedStudio = false
+
+        final class PDFQuickAccessoryHandler: NSObject {
+            let onPresetChange: (Int) -> Void
+            let onOpenAdvanced: () -> Void
+            init(onPresetChange: @escaping (Int) -> Void, onOpenAdvanced: @escaping () -> Void) {
+                self.onPresetChange = onPresetChange
+                self.onOpenAdvanced = onOpenAdvanced
+            }
+            @objc func presetChanged(_ sender: NSPopUpButton) {
+                onPresetChange(sender.indexOfSelectedItem)
+            }
+            @objc func openAdvancedClicked(_ sender: NSButton) {
+                onOpenAdvanced()
+            }
+        }
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 54))
+        let label = NSTextField(labelWithString: "页面规格：")
+        label.font = .systemFont(ofSize: 12.5, weight: .medium)
+        label.frame = NSRect(x: 12, y: 18, width: 68, height: 20)
+        accessory.addSubview(label)
+
+        let popup = NSPopUpButton(frame: NSRect(x: 82, y: 14, width: 178, height: 26), pullsDown: false)
+        popup.addItems(withTitles: [
+            "自适应图片尺寸（无边距）",
+            "A4 纵向 (210×297mm)",
+            "A4 横向 (297×210mm)",
+            "US Letter 纵向"
+        ])
+        popup.selectItem(at: 0)
+        selectedQuickPreset = .fitImage
+        selectedQuickOrientation = .portrait
+        accessory.addSubview(popup)
+
+        let advButton = NSButton(title: "高级选项…", target: nil, action: nil)
+        advButton.bezelStyle = .rounded
+        advButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "高级选项")
+        advButton.imagePosition = .imageLeading
+        advButton.toolTip = "打开多页 PDF 高级排版模式：自定义页面尺寸、自由调整图片大小与位置、增加页面、插入多图、调整/滤镜/裁剪与打印"
+        advButton.frame = NSRect(x: 274, y: 13, width: 174, height: 28)
+        accessory.addSubview(advButton)
+
+        let handler = PDFQuickAccessoryHandler(
+            onPresetChange: { idx in
+                switch idx {
+                case 0:
+                    selectedQuickPreset = .fitImage
+                    selectedQuickOrientation = .portrait
+                case 1:
+                    selectedQuickPreset = .a4
+                    selectedQuickOrientation = .portrait
+                case 2:
+                    selectedQuickPreset = .a4
+                    selectedQuickOrientation = .landscape
+                default:
+                    selectedQuickPreset = .letter
+                    selectedQuickOrientation = .portrait
+                }
+            },
+            onOpenAdvanced: { [weak panel] in
+                wantsAdvancedStudio = true
+                panel?.cancel(nil)
+            }
+        )
+        popup.target = handler
+        popup.action = #selector(PDFQuickAccessoryHandler.presetChanged(_:))
+        advButton.target = handler
+        advButton.action = #selector(PDFQuickAccessoryHandler.openAdvancedClicked(_:))
+        // 保持 handler 与 accessory 同生命周期
+        objc_setAssociatedObject(accessory, "PlanePDFQuickAccessoryHandler", handler, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        panel.accessoryView = accessory
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            if wantsAdvancedStudio {
+                let targetPreset: PDFPageSizePreset = (selectedQuickPreset == .fitImage) ? .a4 : selectedQuickPreset
+                self.enterPDFStudioMode(defaultPreset: targetPreset)
+                return
+            }
+            guard response == .OK, let destURL = panel.url else { return }
+            do {
+                try PDFStudioExporter.writeSinglePagePDF(
+                    cgImage: finalCG,
+                    preset: selectedQuickPreset,
+                    orientation: selectedQuickOrientation,
+                    marginPt: selectedQuickPreset == .fitImage ? 0 : 28,
+                    to: destURL
+                )
+                self.showToast("已保存 PDF「\(destURL.lastPathComponent)」")
+            } catch {
+                self.showToast("导出 PDF 失败：\(error.localizedDescription)")
+            }
+        }
+
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
+    }
+
+    func enterPDFStudioMode(defaultPreset: PDFPageSizePreset = .a4) {
+        commitInlineTextIfNeeded()
+        guard let source = originalUnbakedSourceCIImage ?? sourceCIImage,
+              let baseCG = ImagePipelineRenderer.shared.createCGImage(from: source) else {
+            showToast("请先打开一张图片再进入 PDF 排版模式")
+            return
+        }
+
+        wasSidebarVisibleBeforePDFStudio = isSidebarVisible
+        if isSidebarVisible {
+            isSidebarVisible = false
+        }
+        isInfoExpanded = false
+        isGridMode = false
+        isAnnotationMode = false
+        isAdvancedEditMode = false
+        isCollageMode = false
+        isEditButtonHighlighted = false
+        clearLiveTextOCR()
+
+        let title = currentEntry?.title ?? "Plane-图像"
+        let studio = PDFStudioState(
+            initialImage: baseCG,
+            title: title,
+            sourceURL: currentEntry?.url,
+            initialEditState: editState,
+            defaultPreset: defaultPreset
+        )
+        pdfStudioState = studio
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            isPDFStudioMode = true
+        }
+    }
+
+    func exitPDFStudioMode() {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
+            isPDFStudioMode = false
+        }
+        pdfStudioState = nil
+        if wasSidebarVisibleBeforePDFStudio {
+            isSidebarVisible = true
+            wasSidebarVisibleBeforePDFStudio = false
+        }
+        LiteViewMemoryReclaimer.scheduleDeepReclaim()
     }
 
     func addAnnotation(_ item: AnnotationItem) {

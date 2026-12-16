@@ -18,6 +18,9 @@ enum ImageCanvasContextAction: Int {
     case pinToScreen
     case toggleFavorite
     case saveAs
+    case saveAsPDF
+    case printImage
+    case moveToFolder
     case revealInFinder
     case trashImage
     case openFilesOrFolder
@@ -3428,6 +3431,9 @@ final class CanvasNSView: NSView {
 
         addItem(isCurrentFavorite ? "取消收藏" : "收藏此照片", icon: isCurrentFavorite ? "heart.fill" : "heart", action: .toggleFavorite, state: isCurrentFavorite ? .on : .off)
         addItem("另存为...", icon: "square.and.arrow.down.on.square", action: .saveAs)
+        addItem("另存为 PDF...", icon: "doc.richtext", action: .saveAsPDF)
+        addItem("打印...", icon: "printer", action: .printImage)
+        addItem("移动到...", icon: "folder.badge.arrow.right", action: .moveToFolder, enabled: hasFileURL)
         addItem("在访达中显示", icon: "folder", action: .revealInFinder, enabled: hasFileURL)
         addItem("删除（移入废纸篓）", icon: "trash", action: .trashImage)
 

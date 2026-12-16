@@ -642,6 +642,34 @@ final class CaptureWorkflowCoordinator: ObservableObject {
             switch action {
             case .cancel:
                 break
+            case .pin(let finalCG, let scale, let finalRect):
+                prefs.saveLastAreaRect(finalRect)
+                prefs.playShutterSoundIfEnabled()
+                let fmt = prefs.imageFormat
+                let shouldSave = prefs.isAfterCaptureEnabled(.save, for: .screenshot)
+                var savedURL: URL? = nil
+                if shouldSave {
+                    let fileURL = prefs.makeOutputURL(
+                        kind: .screenshot,
+                        ext: fmt.fileExtension,
+                        context: CaptureContext.fromFrontmostApp(pixelWidth: finalCG.width, pixelHeight: finalCG.height)
+                    )
+                    savedURL = fileURL
+                    let q = prefs.jpegQuality
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        _ = NativeCaptureEngine.writeImageFile(finalCG, to: fileURL, format: fmt, scaleFactor: scale, lossyQuality: q)
+                    }
+                    prefs.recordCaptureHistoryURL(fileURL)
+                }
+                QuickAccessManager.shared.pinImageToScreen(
+                    cgImage: finalCG,
+                    fileURL: savedURL,
+                    scaleFactor: scale,
+                    sourceEntryID: nil
+                )
+                DispatchQueue.main.async {
+                    QuickAccessManager.shared.ensurePinnedWindowsOnTopAndCursorsReady()
+                }
             case .copy(let finalCG, let scale, let finalRect):
                 prefs.saveLastAreaRect(finalRect)
                 prefs.playShutterSoundIfEnabled()

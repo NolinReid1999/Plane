@@ -285,6 +285,22 @@ enum CollageLayoutEngine {
         for it in result.dropFirst() {
             finalUnion = finalUnion.union(it.frame)
         }
+        let maxSide = max(finalUnion.maxX, finalUnion.maxY)
+        if maxSide > maxCompositeEdge {
+            let scale = maxCompositeEdge / maxSide
+            for i in result.indices {
+                result[i].frame = CGRect(
+                    x: (result[i].frame.minX * scale).rounded(),
+                    y: (result[i].frame.minY * scale).rounded(),
+                    width: max(16, (result[i].frame.width * scale).rounded()),
+                    height: max(16, (result[i].frame.height * scale).rounded())
+                )
+            }
+            finalUnion = result[0].frame
+            for it in result.dropFirst() {
+                finalUnion = finalUnion.union(it.frame)
+            }
+        }
         let canvasW = max(16, min(maxCompositeEdge, finalUnion.maxX.rounded()))
         let canvasH = max(16, min(maxCompositeEdge, finalUnion.maxY.rounded()))
         return (result, CGSize(width: canvasW, height: canvasH))

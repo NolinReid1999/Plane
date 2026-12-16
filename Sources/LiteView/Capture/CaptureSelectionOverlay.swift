@@ -1545,6 +1545,7 @@ final class ScreenshotQuickAnnotationCoordinator {
 
     enum FinishAction {
         case done(CGImage, CGFloat, CGRect)
+        case pin(CGImage, CGFloat, CGRect)
         case saveAs(CGImage, CGFloat, CGRect)
         case copy(CGImage, CGFloat, CGRect)
         case cancel
@@ -1632,10 +1633,11 @@ final class ScreenshotQuickAnnotationCoordinator {
         )
         toolbarPanel = tPanel
 
-        // 4. 创建完成/关闭/另存/复制四按钮竖向操作栏（优先放选区右侧，空间不足自动切左侧）
+        // 4. 创建完成/关闭/钉图/另存/复制五按钮竖向操作栏（优先放选区右侧，空间不足自动切左侧）
         let aPanel = QuickAnnotationActionsPanel(
             onDone: { [weak self] in self?.performAction(.done) },
             onClose: { [weak self] in self?.performAction(.close) },
+            onPin: { [weak self] in self?.performAction(.pin) },
             onSaveAs: { [weak self] in self?.performAction(.saveAs) },
             onCopy: { [weak self] in self?.performAction(.copy) }
         )
@@ -1681,7 +1683,7 @@ final class ScreenshotQuickAnnotationCoordinator {
         LiteViewMemoryReclaimer.scheduleDeepReclaim()
     }
 
-    private enum InternalAction { case copy, saveAs, done, close }
+    private enum InternalAction { case copy, pin, saveAs, done, close }
 
     private func performAction(_ action: InternalAction) {
         guard let state = session else {
@@ -1700,6 +1702,10 @@ final class ScreenshotQuickAnnotationCoordinator {
             let finalCG = state.renderCompositedCGImage()
             dismiss(silent: true)
             cb?(.copy(finalCG, scale, rect))
+        case .pin:
+            let finalCG = state.renderCompositedCGImage()
+            dismiss(silent: true)
+            cb?(.pin(finalCG, scale, rect))
         case .saveAs:
             let finalCG = state.renderCompositedCGImage()
             dismiss(silent: true)
@@ -2443,7 +2449,7 @@ private final class QuickAnnotationToolbarPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// 完成、关闭、另存、复制四个竖向操作按钮面板（优先位于截图区右侧，空间不足自动切至左侧）
+/// 完成、关闭、钉图、另存、复制五个竖向操作按钮面板（优先位于截图区右侧，空间不足自动切至左侧）
 private final class QuickAnnotationActionsPanel: NSPanel {
     private let hostingView: NSHostingView<QuickAnnotationSideActionsView>
 
@@ -2452,13 +2458,14 @@ private final class QuickAnnotationActionsPanel: NSPanel {
         let fit = hostingView.fittingSize
         return NSSize(
             width: max(56, ceil(fit.width) + 4),
-            height: max(196, ceil(fit.height) + 4)
+            height: max(236, ceil(fit.height) + 4)
         )
     }
 
     init(
         onDone: @escaping () -> Void,
         onClose: @escaping () -> Void,
+        onPin: @escaping () -> Void,
         onSaveAs: @escaping () -> Void,
         onCopy: @escaping () -> Void
     ) {
@@ -2466,6 +2473,7 @@ private final class QuickAnnotationActionsPanel: NSPanel {
             rootView: QuickAnnotationSideActionsView(
                 onDone: onDone,
                 onClose: onClose,
+                onPin: onPin,
                 onSaveAs: onSaveAs,
                 onCopy: onCopy
             )
@@ -2473,7 +2481,7 @@ private final class QuickAnnotationActionsPanel: NSPanel {
         self.hostingView = hosting
         let initialFit = hosting.fittingSize
         let initW = max(56, ceil(initialFit.width) + 4)
-        let initH = max(196, ceil(initialFit.height) + 4)
+        let initH = max(236, ceil(initialFit.height) + 4)
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: initW, height: initH),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -2605,6 +2613,7 @@ private struct QuickAnnotationDragHandleView: NSViewRepresentable {
 private struct QuickAnnotationSideActionsView: View {
     let onDone: () -> Void
     let onClose: () -> Void
+    let onPin: () -> Void
     let onSaveAs: () -> Void
     let onCopy: () -> Void
 
@@ -2631,6 +2640,16 @@ private struct QuickAnnotationSideActionsView: View {
             .help("放弃并关闭 (ESC)")
 
             Divider().frame(width: 20).opacity(0.38)
+
+            Button(action: onPin) {
+                Image(systemName: "pin")
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("置顶固定在屏幕上")
 
             Button(action: onSaveAs) {
                 Image(systemName: "square.and.arrow.down")

@@ -76,10 +76,11 @@ struct MainView: View {
 
     private var shouldShowContentTopBar: Bool {
         if vm.isVideoEditorStageExpanded { return false }
-        return isHoveringTop || vm.isTopBarPinned || vm.isInfoExpanded || isEditingTitle || vm.isSidebarVisible || vm.isGridMode || vm.isAnnotationMode || vm.isAdvancedEditMode || vm.isVideoEditMode || vm.isUserDraggingZoomSlider
+        return isHoveringTop || vm.isTopBarPinned || vm.isInfoExpanded || isEditingTitle || vm.isSidebarVisible || vm.isGridMode || vm.isAnnotationMode || vm.isAdvancedEditMode || vm.isVideoEditMode || vm.isPDFStudioMode || vm.isUserDraggingZoomSlider
     }
 
     private var shouldShowTrafficLights: Bool {
+        if vm.isPDFStudioMode { return true }
         if vm.isVideoEditorStageExpanded {
             return isHoveringTop
         }
@@ -115,7 +116,7 @@ struct MainView: View {
                 // 2. 主体双栏容器：左侧原生灰色边栏（从左向右展开/从右向左收起） + 右侧图片/文件夹独立居中的内容区
                 HStack(spacing: 0) {
                     // 左侧边栏：平滑宽度 + 位移裁剪，实现从左向右展开、从右向左关闭
-                    let effectiveSidebarVisible = vm.isSidebarVisible && !vm.isVideoEditorStageExpanded
+                    let effectiveSidebarVisible = vm.isSidebarVisible && !vm.isVideoEditorStageExpanded && !vm.isPDFStudioMode
                     AppSidebarView(vm: vm, topEdgeMargin: topEdgeMargin)
                         .frame(width: sidebarWidth)
                         .blocksWindowDrag()
@@ -282,7 +283,22 @@ struct MainView: View {
 
     // MARK: - 3. 右侧图片 / 文件夹内容区域（所有元素自动跟随本区域居中）
 
+    @ViewBuilder
     private var contentAreaView: some View {
+        if vm.isPDFStudioMode, let pdfState = vm.pdfStudioState {
+            PDFStudioView(
+                state: pdfState,
+                topEdgeMargin: topEdgeMargin,
+                bottomEdgeMargin: bottomEdgeMargin,
+                onClose: { vm.exitPDFStudioMode() }
+            )
+            .transition(.opacity)
+        } else {
+            normalContentAreaView
+        }
+    }
+
+    private var normalContentAreaView: some View {
         ZStack {
             // A. 主体内容：瀑布流网格视图 OR 视频播放器 OR 单图画布
             if vm.isGridMode {
@@ -1362,6 +1378,12 @@ struct MainView: View {
             vm.onTapFavoriteButton()
         case .saveAs:
             vm.exportCurrentEditedImage()
+        case .saveAsPDF:
+            vm.saveCurrentImageAsPDF()
+        case .printImage:
+            vm.printCurrentImage()
+        case .moveToFolder:
+            vm.moveCurrentImageToFolder()
         case .revealInFinder:
             if let url = vm.currentEntry?.url {
                 NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -1810,10 +1832,30 @@ private struct FilmstripThumbnailImage: View {
 
 // MARK: - 10. 原生风格红绿灯按钮（无液态玻璃边框）
 
+private struct TrafficLightsWindowTracker: NSViewRepresentable {
+    let onWindow: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> WindowAttachCallbackView {
+        let view = WindowAttachCallbackView(frame: .zero)
+        view.onWillAttachToWindow = { window in
+            DispatchQueue.main.async { onWindow(window) }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowAttachCallbackView, context: Context) {
+        if let win = nsView.window {
+            DispatchQueue.main.async { onWindow(win) }
+        }
+    }
+}
+
 private struct TrafficLightsView: View {
     @State private var isHoveringGroup: Bool = false
+    @State private var hostWindow: NSWindow? = nil
 
-    private static func mainHostWindow() -> NSWindow? {
+    private func resolvedHostWindow() -> NSWindow? {
+        if let hostWindow { return hostWindow }
         if let key = NSApp.keyWindow, key.identifier?.rawValue == "LiteViewMainWindow" {
             return key
         }
@@ -1825,17 +1867,17 @@ private struct TrafficLightsView: View {
             trafficDot(
                 color: Color(red: 1.0, green: 0.37, blue: 0.34),
                 symbol: "xmark",
-                action: { Self.mainHostWindow()?.close() }
+                action: { resolvedHostWindow()?.close() }
             )
             trafficDot(
                 color: Color(red: 1.0, green: 0.74, blue: 0.18),
                 symbol: "minus",
-                action: { Self.mainHostWindow()?.miniaturize(nil) }
+                action: { resolvedHostWindow()?.miniaturize(nil) }
             )
             trafficDot(
                 color: Color(red: 0.15, green: 0.78, blue: 0.25),
                 symbol: "arrow.up.left.and.arrow.down.right",
-                action: { Self.mainHostWindow()?.toggleFullScreen(nil) }
+                action: { resolvedHostWindow()?.toggleFullScreen(nil) }
             )
             .contextMenu {
                 Button("移至屏幕左半边") { NativeWindowTilingHelper.performTile(.leftHalf) }
@@ -1846,9 +1888,16 @@ private struct TrafficLightsView: View {
                 Button("全窗口吸附填充") { NativeWindowTilingHelper.performTile(.fill) }
                 Button("居中窗口") { NativeWindowTilingHelper.performTile(.center) }
                 Divider()
-                Button("进入全屏幕") { Self.mainHostWindow()?.toggleFullScreen(nil) }
+                Button("进入全屏幕") { resolvedHostWindow()?.toggleFullScreen(nil) }
             }
         }
+        .background(
+            TrafficLightsWindowTracker { win in
+                if hostWindow !== win {
+                    hostWindow = win
+                }
+            }
+        )
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.14)) {
                 isHoveringGroup = hovering
