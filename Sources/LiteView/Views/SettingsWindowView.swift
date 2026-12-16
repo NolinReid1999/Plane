@@ -2884,7 +2884,7 @@ private struct AdvancedSettingsPage: View {
 
 enum PlaneReleaseConfig {
     /// 内部测试版本开关：true 时显示 "V1.0 build 01" 格式；正式版改为 false 仅显示 CFBundleShortVersionString
-    static let isInternalBuild: Bool = true
+    static let isInternalBuild: Bool = false
 
     static var displayVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"

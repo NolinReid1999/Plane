@@ -1,38 +1,151 @@
-# Plane（定界）(macOS)
+<div align="center">
+  <img src="./docs/assets/app-icon.png" alt="Plane App Icon" width="112" height="112" />
+  <h1>Plane — 定界</h1>
+  <p><strong>超快速看图，一界定乾坤。</strong></p>
+  <p>专为桌面原生打造的超低内存全能视觉工作台：极速看图 · 快速标注 · 全能截录 · 专业精修 · 基础视频编辑 · 高级 PDF · 自由拼图</p>
 
-原生 macOS（Swift / SwiftUI / AppKit / Liquid Glass）媒体查看、标注、高级修图、截图录屏、钉图与轻量视频剪辑工具。当前版本：**1.0.0**。
+  <p>
+    <img src="https://img.shields.io/badge/version-V1.1-0A6CFF?style=flat-square" alt="Version V1.1" />
+    <img src="https://img.shields.io/badge/macOS-26.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 26.0+" />
+    <img src="https://img.shields.io/badge/Swift-Native%20SwiftUI%20%2F%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
+    <img src="https://img.shields.io/badge/Dependencies-0%20Third--Party-10B981?style=flat-square" alt="Zero Dependencies" />
+    <img src="https://img.shields.io/badge/Privacy-100%25%20Offline-4F46E5?style=flat-square" alt="100% Offline" />
+  </p>
 
-> **给 AI / 协作者的完整工程手册**：请优先阅读 [`DEVELOPMENT.md`](DEVELOPMENT.md)，内含全量 29 个源码文件索引、核心架构、已踩过的 macOS 26/27 关键坑与约束、以及一键构建/签名/打包流程。
+  <p>
+    <a href="#八大核心能力">八大核心能力</a> ·
+    <a href="#功能全景清单">功能清单</a> ·
+    <a href="#默认全局快捷键">快捷键</a> ·
+    <a href="#构建与打包">构建与打包</a> ·
+    <a href="./docs/index.html">项目官网</a> ·
+    <a href="./docs/privacy.html">隐私政策</a> ·
+    <a href="./DEVELOPMENT.md">开发手册</a>
+  </p>
+</div>
 
-## 快速命令
+---
+
+## 为什么选择 Plane？
+
+- **超低内存占用，关窗即释**：零第三方框架依赖，静默常驻菜单栏仅约 **`18 MB`**；开机后台静默自启不弹主窗口，关闭主窗口即刻卸载原图、渲染管线与播放器缓存，全局快捷键毫秒级唤起。
+- **纯血 Apple 原生架构**：完全基于 SwiftUI、AppKit、Metal、CoreImage、Vision、AVFoundation 与 ScreenCaptureKit 构建，深度拥抱 macOS 26+ Liquid Glass 液态玻璃质感，支持多个主窗口完全独立并行。
+- **一界覆盖桌面视觉全链路**：看图浏览、20 种矢量标注、全能截屏与 4K/GIF 录屏、桌面钉图、11 大模块暗房精修与 AI 抠图、多轨运镜视频剪辑、多页高级 PDF 排版打印与自由拼图融于一体。
+- **100% 本地离线，隐私零上传**：无账号体系、无遥测追踪，AI 抠图、实况文本 OCR、PDF 排版与视频渲染全部在本机完成。
+
+---
+
+## 八大核心能力
+
+### 01 · 超低内存占用
+静默常驻约 18 MB，关闭主窗口自动回收 95%+ 媒体缓存；开机后台静默自启，全局热键 `< 30 ms` 瞬时响应。
+
+<img src="./docs/assets/plates/plate_08_memory.png" alt="Plane 超低内存占用示意图" width="100%" />
+
+### 02 · 快速标注
+20 种矢量与像素批注工具（单/双箭头、曲线、5 种几何图形、4 类递增序号、局部富文本上下角标、4 种自由涂抹实时马赛克、聚光灯、可调密度平铺水印、像素/笔画双模式橡皮擦），并支持统一内置多文件夹插图与截图标注一键钉图。
+
+<img src="./docs/assets/plates/plate_02_annotate.png" alt="Plane 快速标注界面" width="100%" />
+
+### 03 · 全能截录
+零跳动零闪白区域/窗口/全屏/独立延时/双向滚动长截图；默认支持「截图包含钉图」与钉图自动裁除窗口透明阴影废边；内置 OCR、放大镜取色器与边缘标尺；4K/GIF 硬件录屏支持系统声音、麦克风、摄像头画中画与点击波纹。
+
+<img src="./docs/assets/plates/plate_04_capture.png" alt="Plane 全能截录控制台" width="100%" />
+
+### 04 · Apple 原生 SwiftUI
+无框沉浸式液态玻璃看图体验，支持 15+ 图像与视频格式、独立多窗口互不干扰、原位重命名 EXIF 展开卡片、双风格胶片条、实况文本 OCR 及右键直达拼图 / 高级 PDF / 移动到文件夹。
+
+<img src="./docs/assets/plates/plate_01_viewer.png" alt="Plane Apple 原生 SwiftUI 液态玻璃界面" width="100%" />
+
+### 05 · 专业精修
+内置 11 大非破坏性调色模块（光效、颜色、黑白、白平衡、曲线、色阶、清晰度、可选颜色、锐化、降噪、晕影）、14 款电影感滤镜、拉直与透视裁剪、本地 Vision AI 一键抠图及按目标体积压缩导出。
+
+<img src="./docs/assets/plates/plate_03_darkroom.png" alt="Plane 专业精修面板" width="100%" />
+
+### 06 · 基础视频编辑
+内置轻量多轨非线性剪辑器：支持剪切分割、关键帧动态缩放运镜（`+ 运镜`）、音频波形静音与配乐、多比例圆角背景画布，以及 AVFoundation 4K/60fps 与 GIF 硬件直出。
+
+<img src="./docs/assets/plates/plate_09_video_editor.png" alt="Plane 基础视频编辑界面" width="100%" />
+
+### 07 · 高级 PDF
+建立在完整高级编辑引擎之上的多页 PDF 排版与打印工作台：支持 A4 / Letter / 16:9 / 自适应纸张与彩虹色盘自定义背景色、单行「居中吸附 / 边缘吸附 / 图片吸附」三向智能吸附、六种对齐与快捷键、全页矢量标注、单图独立调色滤镜裁剪、内置多文件夹批量插图（插入当前页或每图一页）、实时体积压缩预估及系统打印；支持从图库网格多选一键进入（默认每图一页）。
+
+<img src="./docs/assets/plates/plate_07_pdf_studio.png" alt="Plane 高级 PDF 多页排版界面" width="100%" />
+
+### 08 · 拼图
+从单图右键菜单或图库网格多选一键进入自由拼图：支持水平 / 竖直 / 自动紧凑排列、边缘磁吸参考线与统一内置多文件夹加图，并完整叠加全套调色、滤镜、裁剪与矢量标注能力。
+
+<img src="./docs/assets/plates/plate_10_collage.png" alt="Plane 自由拼图界面" width="100%" />
+
+---
+
+## 功能全景清单
+
+| 模块 | 核心能力 |
+|---|---|
+| **看图与多源图库** | 15+ 图像格式（JPG/PNG/HEIC/WebP/AVIF/GIF/TIFF/BMP/RAW）与常见视频格式；原比例瀑布流 / 方形双网格；5 种排序与底部时间刻度尺；独立多窗口；画布实况文本 OCR；右键移动 / 拼图 / 另存 PDF / 高级 PDF / 打印 |
+| **全能截屏与屏幕工具** | 区域 / 截图标注 / 当前窗口 / 窗口吸附 / 全屏 / 双向长截图 / 重复上次区域；独立延时截图控制；截图包含钉图开关（默认开启）；无阴影精准标注与钉图自动裁除透明阴影废边；OCR、7 格式取色器与边缘标尺 |
+| **高清录屏与实时标注** | 区域 / 窗口 / 全屏录屏；MP4 / MOV / GIF 输出；系统声、波纹、摄像头画中画、麦克风一键切换；边录边画与按键回显 HUD |
+| **快览浮窗与桌面钉图** | 捕获后快览卡片堆叠、悬停拖拽分享；无边框置顶桌面钉图，后台模式下同样支持 8 向边缘缩放、滚轮缩放与半透明调节 |
+| **快速标注与专业精修** | 20 种矢量与像素标注工具、中英文真斜体局部富文本、实时涂抹马赛克；11 大调色模块、14 款滤镜、本地 AI 一键抠图、目标体积压缩；拼图与全部标注统一内置多文件夹选图器 |
+| **高级 PDF 与自由拼图** | 多页自由排版、自定义纸色、三向智能吸附、全页标注 + 单图精修、体积估算与打印；多图自由拼图与磁吸对齐；网格顶栏一键多选直达高级 PDF（默认每图一页）或拼图 |
+| **基础视频编辑** | 多轨剪辑/分割、`+ 运镜` 动态缩放焦点、转场变速、音频静音与变声、圆角画布背景、4K/GIF 硬件导出 |
+
+---
+
+## 默认全局快捷键
+
+所有快捷键均可在「设置 → 键盘快捷键」中自定义录制：
+
+| 功能 | 默认快捷键 | 功能 | 默认快捷键 |
+|---|---|---|---|
+| 区域截图 | `⌘ ⌥ 1` | 截图标注 | `⌘ ⌥ A` |
+| 全屏截图 | `⌘ ⌥ 2` | 当前窗口截图 | `⌘ ⌥ W` |
+| 窗口截图 | `⌘ ⌥ 3` | OCR 屏幕识字 | `⌘ ⌥ O` |
+| 滚动长截图 | `⌘ ⌥ 4` | 屏幕取色 | `⌘ ⌥ C` |
+| 区域 / 窗口录屏 | `⌘ ⌥ 5` | 重复上次区域 | `⌘ ⌥ R` |
+| 全屏录制 | `⌘ ⌥ 6` | 屏幕边缘标尺 | `⌘ ⌥ L` |
+
+---
+
+## 构建与打包
+
+### 系统要求
+- **macOS 26.0 或更高版本**（推荐 Apple Silicon）
+- Swift 5 / Xcode 26+（零第三方依赖，无需 CocoaPods / SPM 外网拉包）
+
+### 快速命令
 
 ```bash
 # 1. 构建并签名 Release 版 Plane.app（输出到 dist/Plane.app）
 ./scripts/build_app.sh
 
-# 2. 打包当前版本号的 DMG 安装包（输出到 dist/Plane-<version>.dmg）
-./scripts/build_dmg.sh
+# 2. 打包正式版 DMG 安装包（例：输出到 ~/Desktop/Plane-1.1.dmg）
+./scripts/build_dmg.sh 1.1 ~/Desktop
 
-# 3. 升级版本号并直接打包新版本 DMG（自动修改 Resources/Info.plist）
-./scripts/build_dmg.sh 1.0.1
-
-# 4. 更换主图标原图后重新生成 AppIcon.icns 与菜单栏灰度模板图标
+# 3. 更换主图标原图后重新生成 AppIcon.icns 与菜单栏灰度模板图标
 swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resources
 ```
 
-## 目录结构
+### 目录结构
 
 ```text
 .
-├── Package.swift                 # SwiftPM 清单（macOS 26.0+，Swift 5 语言模式，零第三方依赖）
-├── LiteView.xcodeproj/           # Xcode 工程（与 Sources/、Resources/ 同步）
-├── Sources/LiteView/             # 29 个 Swift 源码文件（约 5.9 万行）
+├── Package.swift                 # SwiftPM 清单（macOS 26.0+，零第三方依赖）
+├── LiteView.xcodeproj/           # Xcode 工程
+├── Sources/LiteView/             # 原生 Swift / SwiftUI / AppKit 核心源码
 ├── Resources/
-│   ├── Info.plist                # 应用元数据、版本号、权限声明与支持的文件类型
-│   ├── AppIcon.icns              # macOS HIG 图标包（824/1024 边距规范）
-│   ├── MenuBarIconTemplate.png   # 菜单栏单色灰度模板图标（128x128）
-│   └── IconSource/
-│       └── AppIcon_Master.png    # 应用图标原始母图（用于后续迭代重新生成图标）
-├── scripts/                      # 自动化构建、签名、图标生成与 DMG 打包脚本
-└── DEVELOPMENT.md                # AI 快速接手与完整开发文档
+│   ├── Info.plist                # 版本号（1.1）、权限声明与支持文件类型
+│   ├── AppIcon.icns              # macOS HIG 图标包
+│   ├── MenuBarIconTemplate.png   # 菜单栏单色模板图标
+│   └── IconSource/               # 1024×1024 图标母图
+├── docs/                         # Plane 官网与隐私政策页面（支持 GitHub Pages）
+├── scripts/                      # 自动化构建、签名、图标与 DMG 打包脚本
+└── DEVELOPMENT.md                # 完整架构与开发工程手册
 ```
+
+---
+
+## 致谢
+
+- Plane 的截屏、录屏交互流程与部分偏好配置架构参考并致谢开源项目 [Snapzy](https://github.com/duongductrong/Snapzy)（BSD 3-Clause License, © 2026 Trong Duong Duc）。
+- 其余极速看图、矢量标注、11 大调色暗房、本地 AI 抠图、多页高级 PDF 排版打印、自由拼图及非线性运镜视频编辑器均基于 Apple 原生框架独立构建。
