@@ -25,6 +25,42 @@
   themeToggleTop?.addEventListener("click", toggleTheme);
   themeToggleBottom?.addEventListener("click", toggleTheme);
 
+  // Download Dropdown Menus (macOS & Windows)
+  const dlWraps = Array.from(document.querySelectorAll(".dl-wrap"));
+
+  function closeDlMenus() {
+    dlWraps.forEach((wrap) => {
+      wrap.classList.remove("is-open");
+      const trigger = wrap.querySelector(".dl-trigger");
+      if (trigger) trigger.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  dlWraps.forEach((wrap) => {
+    const trigger = wrap.querySelector(".dl-trigger");
+    if (!trigger) return;
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !wrap.classList.contains("is-open");
+      closeDlMenus();
+      if (willOpen) {
+        wrap.classList.add("is-open");
+        trigger.setAttribute("aria-expanded", "true");
+      }
+    });
+    wrap.querySelectorAll('a[role="menuitem"]').forEach((a) => {
+      a.addEventListener("click", closeDlMenus);
+    });
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".dl-wrap")) closeDlMenus();
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDlMenus();
+  });
+
   // Page 03 Interactive Interface Switcher
   const stageFrame = document.getElementById("stageFrame");
   const stageImg = document.getElementById("stageImg");
