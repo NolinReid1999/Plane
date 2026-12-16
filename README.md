@@ -114,8 +114,8 @@
 
 | 平台 | 状态 | 下载渠道 |
 |---|---|---|
-| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.1` | [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · 夸克网盘（链接待补） |
-| **Windows 11**（WinUI 3 / Win2D 原生） | 🚧 即将上线 | Microsoft Store（待补） · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · 夸克网盘（待补） |
+| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.1` | [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
+| **Windows 11**（WinUI 3 / Win2D 原生） | 🚧 即将上线 | Microsoft Store（待补） · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
 
 ---
 
