@@ -515,6 +515,21 @@ final class AppViewModel: ObservableObject {
     @Published var selectedEntryIDs: Set<String> = []
     @Published var selectedEntryOrder: [String] = []
     @Published var isCollageSelectionMode: Bool = false
+    @Published var isPDFSelectionMode: Bool = false
+
+    // 统一内置多文件夹选图浮层模式（拼图插图 / 标注插入图片，与高级 PDF 插图页 100% 一致）
+    enum InAppImagePickerMode: Identifiable {
+        case collageAddImages
+        case annotationInsertImage
+
+        var id: String {
+            switch self {
+            case .collageAddImages: return "collageAddImages"
+            case .annotationInsertImage: return "annotationInsertImage"
+            }
+        }
+    }
+    @Published var activeInAppImagePickerMode: InAppImagePickerMode? = nil
 
     // 拼图模式状态（建立在高级编辑之上，高级编辑全部功能作用于拼图画布）
     @Published var isCollageMode: Bool = false
@@ -531,6 +546,7 @@ final class AppViewModel: ObservableObject {
     @Published var isPDFStudioMode: Bool = false
     @Published var pdfStudioState: PDFStudioState? = nil
     private var wasSidebarVisibleBeforePDFStudio: Bool = false
+    private var wasInGridBeforePDFStudio: Bool = false
 
     // 顶部居中名称栏点击原位展开详情卡片状态
     @Published var isInfoExpanded: Bool = false
@@ -2004,6 +2020,7 @@ final class AppViewModel: ObservableObject {
             selectedEntryIDs.removeAll()
             selectedEntryOrder.removeAll()
         } else {
+            isPDFSelectionMode = false
             isCollageSelectionMode = true
             isMultiSelectMode = true
             // 过滤掉已选中的视频，仅保留图片
@@ -2013,9 +2030,29 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func togglePDFSelectionMode() {
+        if isPDFSelectionMode {
+            isPDFSelectionMode = false
+            isMultiSelectMode = false
+            selectedEntryIDs.removeAll()
+            selectedEntryOrder.removeAll()
+        } else {
+            isCollageSelectionMode = false
+            isPDFSelectionMode = true
+            isMultiSelectMode = true
+            let imageIDs = Set(displayedGridEntries.filter { $0.mediaKind == .image }.map(\.id))
+            selectedEntryIDs = selectedEntryIDs.intersection(imageIDs)
+            selectedEntryOrder = selectedEntryOrder.filter { selectedEntryIDs.contains($0) }
+        }
+    }
+
     func toggleSelection(for entry: PhotoEntry) {
         if isCollageSelectionMode && entry.mediaKind != .image {
             showToast("拼图模式仅支持选择图片")
+            return
+        }
+        if isPDFSelectionMode && entry.mediaKind != .image {
+            showToast("高级 PDF 模式仅支持选择图片")
             return
         }
         if selectedEntryIDs.contains(entry.id) {
@@ -2030,6 +2067,21 @@ final class AppViewModel: ObservableObject {
     }
 
     // MARK: - Snapzy Collage Mode (拼图模式，基于高级编辑画布)
+
+    func enterCollageModeFromCurrentImage() {
+        commitInlineTextIfNeeded()
+        guard let source = originalUnbakedSourceCIImage ?? sourceCIImage,
+              let cg = ImagePipelineRenderer.shared.createCGImage(from: source) else {
+            showToast("请先打开一张图片再进入拼图模式")
+            return
+        }
+        let item = CollageImageItem(
+            sourceEntryID: currentEntry?.id ?? UUID().uuidString,
+            sourceURL: currentEntry?.url,
+            cgImage: cg
+        )
+        activateCollageSession(with: [item])
+    }
 
     func enterCollageMode(withURLs urls: [URL]) {
         var loadedItems: [CollageImageItem] = []
@@ -2088,6 +2140,7 @@ final class AppViewModel: ObservableObject {
         }
 
         isCollageSelectionMode = false
+        isPDFSelectionMode = false
         isMultiSelectMode = false
         selectedEntryIDs.removeAll()
         selectedEntryOrder.removeAll()
@@ -2161,21 +2214,32 @@ final class AppViewModel: ObservableObject {
         showToast("已切换：\(template.rawValue)")
     }
 
+    func makeInAppImagePickerContext() -> InAppImagePickerContext {
+        refreshCaptureHistorySubfolders()
+        let pinnedURLs: [URL] = sidebarAddedEntries.compactMap { entry in
+            if case .folder(let u) = entry { return u }
+            return nil
+        }
+        let favURLs: [URL] = favoriteIDs.compactMap { path -> URL? in
+            let u = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: u.path), !SupportedImages.isVideo(u) else { return nil }
+            return u
+        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+
+        return InAppImagePickerContext(
+            currentFolderURL: currentFolderURL ?? currentEntry?.url?.deletingLastPathComponent(),
+            folderImageEntries: entries.filter { $0.mediaKind == .image && $0.url != nil },
+            pinnedFolderURLs: pinnedURLs,
+            favoriteImageURLs: favURLs,
+            captureHistoryRootURL: CapturePreferences.shared.saveDirectoryURL(for: .screenshot),
+            captureHistorySubfolders: captureHistorySubfolders,
+            isPhotosSidebarVisible: isPhotosSidebarVisible
+        )
+    }
+
     func promptAddImagesToCollage() {
         guard isCollageMode else { return }
-        let panel = NSOpenPanel()
-        panel.title = "添加图片到拼图"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.image]
-        if let dir = currentFolderURL {
-            panel.directoryURL = dir
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, !panel.urls.isEmpty {
-            addImagesToCollage(urls: panel.urls)
-        }
+        activeInAppImagePickerMode = .collageAddImages
     }
 
     func addImagesToCollage(urls: [URL]) {
@@ -3822,42 +3886,38 @@ final class AppViewModel: ObservableObject {
 
     func promptInsertImageOverlay() {
         guard hasImage else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.image]
-        panel.prompt = "插入到画布"
-        panel.message = "选择要叠加插入到当前照片上的图片"
+        activeInAppImagePickerMode = .annotationInsertImage
+    }
 
-        let handle: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
-            guard let self, resp == .OK, let url = panel.url else { return }
-            Task { @MainActor in
-                self.insertImageOverlay(from: url)
+    func insertImageOverlays(from urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var insertedCount = 0
+        for (idx, url) in urls.enumerated() {
+            let std = url.standardizedFileURL
+            guard let source = CGImageSourceCreateWithURL(std as CFURL, nil),
+                  let cg = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
+                continue
             }
+            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let orient = props?[kCGImagePropertyOrientation] as? UInt32 ?? 1
+            let orientedCI = CIImage(cgImage: cg).oriented(forExifOrientation: Int32(orient))
+            let finalCG = ImagePipelineRenderer.shared.createCGImage(from: orientedCI) ?? cg
+            let stagger = CGFloat(idx % 6) * 0.035
+            insertImageOverlay(cgImage: finalCG, offsetRatio: CGPoint(x: stagger, y: stagger), silent: true)
+            insertedCount += 1
         }
-        if let window = NSApp.keyWindow ?? NSApp.windows.first {
-            panel.beginSheetModal(for: window, completionHandler: handle)
+        if insertedCount > 0 {
+            showToast(insertedCount == 1 ? "已插入图片" : "已插入 \(insertedCount) 张图片")
         } else {
-            handle(panel.runModal())
+            showToast("无法读取要插入的图片")
         }
     }
 
     func insertImageOverlay(from url: URL) {
-        let std = url.standardizedFileURL
-        guard let source = CGImageSourceCreateWithURL(std as CFURL, nil),
-              let cg = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
-            showToast("无法读取要插入的图片")
-            return
-        }
-        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let orient = props?[kCGImagePropertyOrientation] as? UInt32 ?? 1
-        let orientedCI = CIImage(cgImage: cg).oriented(forExifOrientation: Int32(orient))
-        let finalCG = ImagePipelineRenderer.shared.createCGImage(from: orientedCI) ?? cg
-        insertImageOverlay(cgImage: finalCG)
+        insertImageOverlays(from: [url])
     }
 
-    func insertImageOverlay(cgImage: CGImage) {
+    func insertImageOverlay(cgImage: CGImage, offsetRatio: CGPoint = .zero, silent: Bool = false) {
         guard let base = renderedBaseCGImage else { return }
         let baseAspect = CGFloat(max(1, base.width)) / CGFloat(max(1, base.height))
         let overAspect = CGFloat(max(1, cgImage.width)) / CGFloat(max(1, cgImage.height))
@@ -3867,9 +3927,11 @@ final class AppViewModel: ObservableObject {
             normH = 0.48
             normW = normH * overAspect / baseAspect
         }
+        let maxX = max(0.04, 1.0 - min(0.92, normW) - 0.04)
+        let maxY = max(0.04, 1.0 - min(0.92, normH) - 0.04)
         let rect = CGRect(
-            x: max(0.04, 0.5 - normW * 0.5),
-            y: max(0.04, 0.5 - normH * 0.5),
+            x: min(maxX, max(0.04, 0.5 - normW * 0.5 + offsetRatio.x)),
+            y: min(maxY, max(0.04, 0.5 - normH * 0.5 + offsetRatio.y)),
             width: min(0.92, normW),
             height: min(0.92, normH)
         )
@@ -3882,7 +3944,9 @@ final class AppViewModel: ObservableObject {
         addAnnotation(item)
         selectedAnnotationID = item.id
         activeAnnotationTool = .select
-        showToast("已插入图片")
+        if !silent {
+            showToast("已插入图片")
+        }
     }
 
     func setEraserWidth(_ width: CGFloat) {
@@ -4955,6 +5019,68 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func enterPDFStudioModeFromGridSelection(defaultPreset: PDFPageSizePreset = .a4) {
+        let visibleImages = displayedGridEntries.filter { $0.mediaKind == .image }
+        let byID = Dictionary(uniqueKeysWithValues: visibleImages.map { ($0.id, $0) })
+        var orderedEntries: [PhotoEntry] = selectedEntryOrder.compactMap { byID[$0] }
+        let included = Set(orderedEntries.map(\.id))
+        for e in visibleImages where selectedEntryIDs.contains(e.id) && !included.contains(e.id) {
+            orderedEntries.append(e)
+        }
+
+        guard !orderedEntries.isEmpty else {
+            showToast("请至少选择 1 张图片生成高级 PDF")
+            return
+        }
+
+        var loadedImages: [(image: CGImage, title: String, sourceURL: URL?)] = []
+        for entry in orderedEntries {
+            if let ci = ImageCacheService.shared.loadCIImage(for: entry),
+               let cg = ImagePipelineRenderer.shared.createCGImage(from: ci) {
+                loadedImages.append((image: cg, title: entry.title, sourceURL: entry.url))
+            }
+        }
+        guard !loadedImages.isEmpty else {
+            showToast("未能加载选中图片")
+            return
+        }
+
+        wasInGridBeforePDFStudio = isGridMode
+        wasSidebarVisibleBeforePDFStudio = isSidebarVisible
+        if isSidebarVisible {
+            isSidebarVisible = false
+        }
+        isPDFSelectionMode = false
+        isCollageSelectionMode = false
+        isMultiSelectMode = false
+        selectedEntryIDs.removeAll()
+        selectedEntryOrder.removeAll()
+        isInfoExpanded = false
+        isGridMode = false
+        isAnnotationMode = false
+        isAdvancedEditMode = false
+        isCollageMode = false
+        isEditButtonHighlighted = false
+        clearLiveTextOCR()
+
+        let ctx = makeInAppImagePickerContext()
+        let studio = PDFStudioState(
+            initialImages: loadedImages,
+            currentFolderURL: ctx.currentFolderURL,
+            folderImageEntries: entries,
+            pinnedFolderURLs: ctx.pinnedFolderURLs,
+            favoriteImageURLs: ctx.favoriteImageURLs,
+            captureHistoryRootURL: ctx.captureHistoryRootURL,
+            captureHistorySubfolders: ctx.captureHistorySubfolders,
+            isPhotosSidebarVisible: ctx.isPhotosSidebarVisible,
+            defaultPreset: defaultPreset
+        )
+        pdfStudioState = studio
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            isPDFStudioMode = true
+        }
+    }
+
     func enterPDFStudioMode(defaultPreset: PDFPageSizePreset = .a4) {
         commitInlineTextIfNeeded()
         guard let source = originalUnbakedSourceCIImage ?? sourceCIImage,
@@ -4963,6 +5089,7 @@ final class AppViewModel: ObservableObject {
             return
         }
 
+        wasInGridBeforePDFStudio = false
         wasSidebarVisibleBeforePDFStudio = isSidebarVisible
         if isSidebarVisible {
             isSidebarVisible = false
@@ -4975,17 +5102,7 @@ final class AppViewModel: ObservableObject {
         isEditButtonHighlighted = false
         clearLiveTextOCR()
 
-        refreshCaptureHistorySubfolders()
-        let pinnedURLs: [URL] = sidebarAddedEntries.compactMap { entry in
-            if case .folder(let u) = entry { return u }
-            return nil
-        }
-        let favURLs: [URL] = favoriteIDs.compactMap { path -> URL? in
-            let u = URL(fileURLWithPath: path)
-            guard FileManager.default.fileExists(atPath: u.path), !SupportedImages.isVideo(u) else { return nil }
-            return u
-        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-
+        let ctx = makeInAppImagePickerContext()
         let title = currentEntry?.title ?? "Plane-图像"
         let studio = PDFStudioState(
             initialImage: baseCG,
@@ -4993,11 +5110,11 @@ final class AppViewModel: ObservableObject {
             sourceURL: currentEntry?.url,
             currentFolderURL: currentFolderURL,
             folderImageEntries: entries,
-            pinnedFolderURLs: pinnedURLs,
-            favoriteImageURLs: favURLs,
-            captureHistoryRootURL: CapturePreferences.shared.saveDirectoryURL(for: .screenshot),
-            captureHistorySubfolders: captureHistorySubfolders,
-            isPhotosSidebarVisible: isPhotosSidebarVisible,
+            pinnedFolderURLs: ctx.pinnedFolderURLs,
+            favoriteImageURLs: ctx.favoriteImageURLs,
+            captureHistoryRootURL: ctx.captureHistoryRootURL,
+            captureHistorySubfolders: ctx.captureHistorySubfolders,
+            isPhotosSidebarVisible: ctx.isPhotosSidebarVisible,
             initialEditState: editState,
             defaultPreset: defaultPreset
         )
@@ -5012,6 +5129,10 @@ final class AppViewModel: ObservableObject {
             isPDFStudioMode = false
         }
         pdfStudioState = nil
+        if wasInGridBeforePDFStudio {
+            isGridMode = true
+            wasInGridBeforePDFStudio = false
+        }
         if wasSidebarVisibleBeforePDFStudio {
             isSidebarVisible = true
             wasSidebarVisibleBeforePDFStudio = false

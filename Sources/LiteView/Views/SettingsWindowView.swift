@@ -205,6 +205,7 @@ private struct SettingsSearchEntry: Identifiable {
             g("外观 浅色 深色 材质", .general, "appearance theme dark light glass material"),
             g("保存位置 与 文件命名", .general, "export directory folder naming template"),
             c("包含 Plane 自身窗口", .general, "app own window"),
+            c("截图包含钉图", .general, "pin pinned window include screenshot 钉图"),
             c("隐藏桌面图标与小组件", .general, "desktop icons widgets"),
             c("选区暗色遮罩", .general, "overlay selection"),
             c("自动识别窗口", .general, "detect window"),
@@ -948,6 +949,7 @@ private struct CaptureSettingsPage: View {
             SettingsCardSection(title: "应用、窗口与桌面") {
                 ToggleGrid {
                     ToggleCell(title: "截图包含 Plane", info: "默认排除 Plane 窗口本身，开启后可用于制作教程", isOn: $prefs.includeOwnAppInCapture)
+                    ToggleCell(title: "截图包含钉图", info: "截图时保留置顶在屏幕上的钉图浮窗", isOn: $prefs.includePinnedWindowsInCapture)
                     ToggleCell(title: "录屏包含 Plane", isOn: $prefs.includeOwnAppInRecording)
                     ToggleCell(title: "隐藏桌面图标", isOn: $prefs.hideDesktopIcons)
                     ToggleCell(title: "隐藏桌面小组件", isOn: $prefs.hideDesktopWidgets)

@@ -110,9 +110,10 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
                     return
                 }
                 let prefs = CapturePreferences.shared
-                let ownNumbers = prefs.includeOwnAppInCapture
-                    ? NativeCaptureEngine.ownChromePanelNumbers
-                    : NativeCaptureEngine.ownWindowNumbers
+                let ownNumbers = NativeCaptureEngine.excludedOwnWindowNumbers(
+                    includeOwnApp: prefs.includeOwnAppInCapture,
+                    includePinnedWindows: prefs.includePinnedWindowsInCapture
+                )
                 let excluded = content.windows.filter { ownNumbers.contains(Int($0.windowID)) }
                 let filter = SCContentFilter(display: scDisplay, excludingWindows: excluded)
 

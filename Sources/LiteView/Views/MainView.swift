@@ -181,6 +181,20 @@ struct MainView: View {
         }
         .frame(minWidth: 1020, minHeight: 620)
         .animation(.easeInOut(duration: 0.2), value: vm.statusToast)
+        .sheet(item: $vm.activeInAppImagePickerMode) { mode in
+            InAppFolderImagePickerSheet(
+                context: vm.makeInAppImagePickerContext(),
+                showsPageInsertModeToggle: false,
+                onImport: { urls, _ in
+                    switch mode {
+                    case .collageAddImages:
+                        vm.addImagesToCollage(urls: urls)
+                    case .annotationInsertImage:
+                        vm.insertImageOverlays(from: urls)
+                    }
+                }
+            )
+        }
         .onAppear {
             CaptureWorkflowCoordinator.shared.onOpenCaptureSettings = {
                 SettingsNavigationState.shared.selectedTab = .capture
@@ -206,6 +220,7 @@ struct MainView: View {
                 isHoveringPinButton = false
             } else {
                 vm.isCollageSelectionMode = false
+                vm.isPDFSelectionMode = false
             }
         }
         .onChange(of: vm.isAnnotationMode) { _, active in
@@ -1357,6 +1372,10 @@ struct MainView: View {
         case .enterAdvancedEdit:
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                 vm.enterAdvancedEditMode()
+            }
+        case .enterCollage:
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                vm.enterCollageModeFromCurrentImage()
             }
         case .toggleAutoEnhance:
             vm.applyAutoEnhance()

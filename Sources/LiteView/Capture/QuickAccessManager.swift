@@ -209,10 +209,18 @@ final class QuickAccessManager: ObservableObject {
     /// 主窗口关闭或 App 切入后台后，刷新全部置顶钉图窗口层级与 8 向边界缩放光标追踪区
     func ensurePinnedWindowsOnTopAndCursorsReady() {
         PinnedWindowCursorSupport.setBackgroundCursorAllowed(!pinWindows.isEmpty)
+        syncPinnedWindowsCaptureVisibility()
         guard !pinWindows.isEmpty else { return }
         for win in pinWindows.values {
             win.orderFrontRegardless()
             win.refreshEdgeCursorTracking()
+        }
+    }
+
+    func syncPinnedWindowsCaptureVisibility() {
+        let sharing: NSWindow.SharingType = CapturePreferences.shared.includePinnedWindowsInCapture ? .readOnly : .none
+        for win in pinWindows.values {
+            win.sharingType = sharing
         }
     }
 
@@ -402,16 +410,18 @@ final class QuickAccessManager: ObservableObject {
     func pinImageToScreen(id: UUID = UUID(), cgImage: CGImage, fileURL: URL?, scaleFactor: CGFloat = 2.0, sourceEntryID: String? = nil) {
         pinWindows[id]?.close()
         let prefs = CapturePreferences.shared
+        // 钉图浮窗自身带圆角与原生系统阴影：若来源是带透明阴影留白的窗口截图，自动裁掉透明阴影留白紧贴窗口本体
+        let pinCGImage = NativeCaptureEngine.trimWindowShadowHaloForPinning(from: cgImage)
         let resolvedURL = fileURL ?? prefs.makeOutputURL(kind: .screenshot, ext: prefs.imageFormat.fileExtension)
         let hasExistingSourceFile = fileURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         let win = PinnedScreenshotWindow(
-            cgImage: cgImage,
+            cgImage: pinCGImage,
             scaleFactor: scaleFactor,
             fileURL: resolvedURL,
             onCopy: { [weak self] in
                 let p = CapturePreferences.shared
                 NativeCaptureEngine.copyScreenshotToPasteboard(
-                    cgImage: cgImage,
+                    cgImage: pinCGImage,
                     fileURL: resolvedURL,
                     format: p.imageFormat,
                     scaleFactor: scaleFactor,
@@ -438,7 +448,7 @@ final class QuickAccessManager: ObservableObject {
                 NSApp.activate(ignoringOtherApps: true)
                 if panel.runModal() == .OK, let dest = panel.url {
                     let ok = NativeCaptureEngine.writeImageFile(
-                        cgImage,
+                        pinCGImage,
                         to: dest,
                         format: fmt,
                         scaleFactor: scaleFactor,
@@ -1426,6 +1436,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
+        sharingType = CapturePreferences.shared.includePinnedWindowsInCapture ? .readOnly : .none
         isMovable = false
         isMovableByWindowBackground = false
         acceptsMouseMovedEvents = true

@@ -8,6 +8,7 @@ enum ImageCanvasContextAction: Int {
     case copyAllOCRText
     case enterAnnotation
     case enterAdvancedEdit
+    case enterCollage
     case toggleAutoEnhance
     case rotateLeft90
     case rotateRight90
@@ -3400,6 +3401,7 @@ final class CanvasNSView: NSView {
 
         addItem("快速标注", icon: "pencil.tip.crop.circle", action: .enterAnnotation, enabled: !isAnnotationMode && !isEditingSession)
         addItem("高级编辑", icon: "slider.horizontal.3", action: .enterAdvancedEdit, enabled: !isAnnotationMode && !isEditingSession)
+        addItem("拼图", icon: "rectangle.split.2x2", action: .enterCollage, enabled: !isAnnotationMode && !isEditingSession)
         addItem(isAutoEnhanced ? "取消自动增强" : "自动增强", icon: "wand.and.stars", action: .toggleAutoEnhance, state: isAutoEnhanced ? .on : .off)
 
         let transformItem = NSMenuItem(title: "旋转与翻转", action: nil, keyEquivalent: "")

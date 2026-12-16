@@ -541,33 +541,62 @@ final class CaptureWorkflowCoordinator: ObservableObject {
             }
 
         case .window(let target, let includeShadow):
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                try? await Task.sleep(nanoseconds: 50_000_000)
-                do {
-                    let res = try await NativeCaptureEngine.shared.captureWindow(
-                        target: target,
-                        includeShadow: includeShadow,
-                        showsCursor: prefs.showCursorInScreenshot
+            // 截图标注选窗口时：统一抓取紧贴窗口实体的无阴影图像，确保 1:1 对齐零坐标偏移、零闪白、钉图无灰线透明边
+            if useInPlaceAnnotate {
+                if !snapshots.isEmpty,
+                   let cropped = NativeCaptureEngine.cropFrozenSnapshots(
+                       snapshots,
+                       appKitRect: target.frameAppKit,
+                       primaryDisplayID: target.displayID
+                   ) {
+                    presentInPlaceQuickAnnotation(
+                        selectionRect: target.frameAppKit,
+                        image: cropped.image,
+                        scaleFactor: cropped.scaleFactor,
+                        snapshots: snapshots,
+                        displayID: target.displayID
                     )
-                    if useInPlaceAnnotate {
-                        self.presentInPlaceQuickAnnotation(
-                            selectionRect: target.frameAppKit,
-                            image: res.image,
-                            scaleFactor: res.scaleFactor,
-                            snapshots: snapshots,
-                            displayID: target.displayID
+                } else {
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                        do {
+                            let res = try await NativeCaptureEngine.shared.captureWindow(
+                                target: target,
+                                includeShadow: false,
+                                showsCursor: prefs.showCursorInScreenshot
+                            )
+                            self.presentInPlaceQuickAnnotation(
+                                selectionRect: target.frameAppKit,
+                                image: res.image,
+                                scaleFactor: res.scaleFactor,
+                                snapshots: snapshots,
+                                displayID: target.displayID
+                            )
+                        } catch {
+                            self.reportError(error, prefix: "窗口截图失败")
+                        }
+                    }
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    do {
+                        let res = try await NativeCaptureEngine.shared.captureWindow(
+                            target: target,
+                            includeShadow: includeShadow,
+                            showsCursor: prefs.showCursorInScreenshot
                         )
-                    } else {
                         self.finalizeScreenshot(
                             image: res.image,
                             scaleFactor: res.scaleFactor,
                             kind: .screenshot,
                             context: CaptureContext.fromTarget(target, pixelWidth: res.image.width, pixelHeight: res.image.height)
                         )
+                    } catch {
+                        self.reportError(error, prefix: "窗口截图失败")
                     }
-                } catch {
-                    self.reportError(error, prefix: "窗口截图失败")
                 }
             }
 

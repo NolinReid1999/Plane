@@ -1151,6 +1151,7 @@ final class CapturePreferences: ObservableObject {
         static let includeWindowShadow = "LiteView.capture.includeWindowShadow"
         static let showCursorInScreenshot = "LiteView.capture.showCursorInScreenshot"
         static let includeOwnAppInCapture = "LiteView.capture.includeOwnAppInCapture"
+        static let includePinnedWindowsInCapture = "LiteView.capture.includePinnedWindowsInCapture"
         static let playSound = "LiteView.capture.playSound"
         static let delaySeconds = "LiteView.capture.delaySeconds"
         static let scrollingCaptureShowHints = "LiteView.capture.scrollingCaptureShowHints"
@@ -1337,6 +1338,14 @@ final class CapturePreferences: ObservableObject {
     }
     @Published var includeOwnAppInCapture: Bool {
         didSet { UserDefaults.standard.set(includeOwnAppInCapture, forKey: Keys.includeOwnAppInCapture) }
+    }
+    @Published var includePinnedWindowsInCapture: Bool {
+        didSet {
+            UserDefaults.standard.set(includePinnedWindowsInCapture, forKey: Keys.includePinnedWindowsInCapture)
+            Task { @MainActor in
+                QuickAccessManager.shared.syncPinnedWindowsCaptureVisibility()
+            }
+        }
     }
     @Published var playCaptureSound: Bool {
         didSet { UserDefaults.standard.set(playCaptureSound, forKey: Keys.playSound) }
@@ -1806,6 +1815,7 @@ final class CapturePreferences: ObservableObject {
         includeWindowShadow = d.object(forKey: Keys.includeWindowShadow) as? Bool ?? true
         showCursorInScreenshot = d.object(forKey: Keys.showCursorInScreenshot) as? Bool ?? false
         includeOwnAppInCapture = d.object(forKey: Keys.includeOwnAppInCapture) as? Bool ?? false
+        includePinnedWindowsInCapture = d.object(forKey: Keys.includePinnedWindowsInCapture) as? Bool ?? true
         playCaptureSound = d.object(forKey: Keys.playSound) as? Bool ?? true
         delaySeconds = d.object(forKey: Keys.delaySeconds) as? Int ?? 3
         scrollingCaptureShowHints = d.object(forKey: Keys.scrollingCaptureShowHints) as? Bool ?? true
@@ -2093,6 +2103,7 @@ final class CapturePreferences: ObservableObject {
         includeWindowShadow = true
         showCursorInScreenshot = false
         includeOwnAppInCapture = false
+        includePinnedWindowsInCapture = true
         includeOwnAppInRecording = false
         hideDesktopIcons = false
         hideDesktopWidgets = false

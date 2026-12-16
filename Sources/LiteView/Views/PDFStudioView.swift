@@ -67,8 +67,9 @@ struct PDFStudioView: View {
         }
         .animation(.easeInOut(duration: 0.18), value: state.statusToast)
         .sheet(isPresented: $isFolderPickerPresented) {
-            PDFInAppFolderImagePickerSheet(
-                state: state,
+            InAppFolderImagePickerSheet(
+                context: state.makeImagePickerContext(),
+                showsPageInsertModeToggle: true,
                 onImport: { urls, asSeparatePages in
                     state.insertImages(from: urls, asSeparatePages: asSeparatePages)
                 }
@@ -721,7 +722,17 @@ struct PDFStudioView: View {
     }
 }
 
-// MARK: - 本 App 内置多文件夹选图浮层（左侧展示本 App 全部已有/固定文件夹含捕获历史记录 + 其他文件夹；底部对称排布全选 / 插入模式 / 取消完成）
+// MARK: - 本 App 统一内置多文件夹选图浮层（高级 PDF / 拼图 / 所有标注插图 100% 统一样式）
+
+struct InAppImagePickerContext {
+    let currentFolderURL: URL?
+    let folderImageEntries: [PhotoEntry]
+    let pinnedFolderURLs: [URL]
+    let favoriteImageURLs: [URL]
+    let captureHistoryRootURL: URL
+    let captureHistorySubfolders: [URL]
+    let isPhotosSidebarVisible: Bool
+}
 
 private enum PDFPickerFolderSource: Hashable {
     case currentFolder
@@ -731,8 +742,9 @@ private enum PDFPickerFolderSource: Hashable {
     case customFolder(URL)
 }
 
-private struct PDFInAppFolderImagePickerSheet: View {
-    @ObservedObject var state: PDFStudioState
+struct InAppFolderImagePickerSheet: View {
+    let context: InAppImagePickerContext
+    var showsPageInsertModeToggle: Bool = true
     let onImport: ([URL], Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -746,17 +758,17 @@ private struct PDFInAppFolderImagePickerSheet: View {
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
     private var unaddedCurrentFolderURL: URL? {
-        guard let cur = state.currentFolderURL?.standardizedFileURL else { return nil }
-        if cur == state.captureHistoryRootURL.standardizedFileURL { return nil }
-        if state.captureHistorySubfolders.contains(where: { $0.standardizedFileURL == cur }) { return nil }
-        if state.pinnedFolderURLs.contains(where: { $0.standardizedFileURL == cur }) { return nil }
+        guard let cur = context.currentFolderURL?.standardizedFileURL else { return nil }
+        if cur == context.captureHistoryRootURL.standardizedFileURL { return nil }
+        if context.captureHistorySubfolders.contains(where: { $0.standardizedFileURL == cur }) { return nil }
+        if context.pinnedFolderURLs.contains(where: { $0.standardizedFileURL == cur }) { return nil }
         return cur
     }
 
     private var activeFolderTitle: String {
         switch activeSource {
         case .currentFolder:
-            return state.currentFolderURL.map { folderDisplayName($0) } ?? "当前文件夹"
+            return context.currentFolderURL.map { folderDisplayName($0) } ?? "当前文件夹"
         case .favorites:
             return "个人收藏"
         case .captureHistory(let sub):
@@ -858,44 +870,46 @@ private struct PDFInAppFolderImagePickerSheet: View {
 
                     Spacer(minLength: 8)
 
-                    // 插入到当前页 / 每图新建一页（关于全选与取消按钮对称居中）
-                    HStack(spacing: 2) {
-                        Button {
-                            importAsSeparatePages = false
-                        } label: {
-                            Text("插入到当前页")
-                                .font(.system(size: 12, weight: !importAsSeparatePages ? .semibold : .medium))
-                                .foregroundStyle(!importAsSeparatePages ? Color.white : Color.primary)
-                                .padding(.horizontal, 11)
-                                .frame(height: 26)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(!importAsSeparatePages ? Color.accentColor : Color.clear)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
+                    // 插入到当前页 / 每图新建一页（仅高级 PDF 模式显示，关于全选与取消按钮对称居中）
+                    if showsPageInsertModeToggle {
+                        HStack(spacing: 2) {
+                            Button {
+                                importAsSeparatePages = false
+                            } label: {
+                                Text("插入到当前页")
+                                    .font(.system(size: 12, weight: !importAsSeparatePages ? .semibold : .medium))
+                                    .foregroundStyle(!importAsSeparatePages ? Color.white : Color.primary)
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 26)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(!importAsSeparatePages ? Color.accentColor : Color.clear)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
 
-                        Button {
-                            importAsSeparatePages = true
-                        } label: {
-                            Text("每图新建一页")
-                                .font(.system(size: 12, weight: importAsSeparatePages ? .semibold : .medium))
-                                .foregroundStyle(importAsSeparatePages ? Color.white : Color.primary)
-                                .padding(.horizontal, 11)
-                                .frame(height: 26)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(importAsSeparatePages ? Color.accentColor : Color.clear)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            Button {
+                                importAsSeparatePages = true
+                            } label: {
+                                Text("每图新建一页")
+                                    .font(.system(size: 12, weight: importAsSeparatePages ? .semibold : .medium))
+                                    .foregroundStyle(importAsSeparatePages ? Color.white : Color.primary)
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 26)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(importAsSeparatePages ? Color.accentColor : Color.clear)
+                                    )
+                                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        .padding(2)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.07)))
+
+                        Spacer(minLength: 8)
                     }
-                    .padding(2)
-                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.07)))
-
-                    Spacer(minLength: 8)
 
                     Button("取消") {
                         dismiss()
@@ -944,7 +958,7 @@ private struct PDFInAppFolderImagePickerSheet: View {
                     }
 
                     // 2. 捕获历史记录（含子文件夹展开）
-                    if state.isPhotosSidebarVisible {
+                    if context.isPhotosSidebarVisible {
                         sidebarSectionHeader("照片与捕获") {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 4) {
@@ -987,7 +1001,7 @@ private struct PDFInAppFolderImagePickerSheet: View {
                                     }
                                     .buttonStyle(.plain)
 
-                                    if !state.captureHistorySubfolders.isEmpty {
+                                    if !context.captureHistorySubfolders.isEmpty {
                                         Button {
                                             withAnimation(.easeInOut(duration: 0.16)) {
                                                 isCaptureSubfoldersExpanded.toggle()
@@ -1004,7 +1018,7 @@ private struct PDFInAppFolderImagePickerSheet: View {
                                 }
 
                                 if isCaptureSubfoldersExpanded {
-                                    ForEach(state.captureHistorySubfolders, id: \.self) { subURL in
+                                    ForEach(context.captureHistorySubfolders, id: \.self) { subURL in
                                         folderRow(
                                             title: subURL.lastPathComponent,
                                             icon: "folder",
@@ -1021,10 +1035,10 @@ private struct PDFInAppFolderImagePickerSheet: View {
                     }
 
                     // 3. 已添加/已固定文件夹（下载、桌面、文稿、图片及用户自定义固定文件夹）
-                    if !state.pinnedFolderURLs.isEmpty {
+                    if !context.pinnedFolderURLs.isEmpty {
                         sidebarSectionHeader("已添加文件夹") {
                             VStack(spacing: 2) {
-                                ForEach(state.pinnedFolderURLs, id: \.self) { url in
+                                ForEach(context.pinnedFolderURLs, id: \.self) { url in
                                     folderRow(
                                         title: folderDisplayName(url),
                                         icon: folderSystemIcon(url),
@@ -1148,28 +1162,28 @@ private struct PDFInAppFolderImagePickerSheet: View {
     // MARK: - 文件夹切换与扫描
 
     private func selectInitialSource() {
-        if let cur = state.currentFolderURL?.standardizedFileURL {
-            if cur == state.captureHistoryRootURL.standardizedFileURL {
+        if let cur = context.currentFolderURL?.standardizedFileURL {
+            if cur == context.captureHistoryRootURL.standardizedFileURL {
                 switchSource(to: .captureHistory(subfolder: nil))
                 return
             }
-            if let sub = state.captureHistorySubfolders.first(where: { $0.standardizedFileURL == cur }) {
+            if let sub = context.captureHistorySubfolders.first(where: { $0.standardizedFileURL == cur }) {
                 isCaptureSubfoldersExpanded = true
                 switchSource(to: .captureHistory(subfolder: sub))
                 return
             }
-            if let pinned = state.pinnedFolderURLs.first(where: { $0.standardizedFileURL == cur }) {
+            if let pinned = context.pinnedFolderURLs.first(where: { $0.standardizedFileURL == cur }) {
                 switchSource(to: .pinnedFolder(pinned))
                 return
             }
             activeSource = .currentFolder
-            displayedEntries = state.folderImageEntries
+            displayedEntries = context.folderImageEntries
             if displayedEntries.isEmpty {
                 loadImages(in: cur)
             }
             return
         }
-        if let firstPinned = state.pinnedFolderURLs.first {
+        if let firstPinned = context.pinnedFolderURLs.first {
             switchSource(to: .pinnedFolder(firstPinned))
         } else {
             switchSource(to: .captureHistory(subfolder: nil))
@@ -1180,17 +1194,17 @@ private struct PDFInAppFolderImagePickerSheet: View {
         activeSource = source
         switch source {
         case .currentFolder:
-            if !state.folderImageEntries.isEmpty {
-                displayedEntries = state.folderImageEntries
-            } else if let cur = state.currentFolderURL {
+            if !context.folderImageEntries.isEmpty {
+                displayedEntries = context.folderImageEntries
+            } else if let cur = context.currentFolderURL {
                 loadImages(in: cur)
             } else {
                 displayedEntries = []
             }
         case .favorites:
-            displayedEntries = state.favoriteImageURLs.map { ImageCacheService.shared.makeFastStubEntry(for: $0) }
+            displayedEntries = context.favoriteImageURLs.map { ImageCacheService.shared.makeFastStubEntry(for: $0) }
         case .captureHistory(let sub):
-            let target = sub ?? state.captureHistoryRootURL
+            let target = sub ?? context.captureHistoryRootURL
             loadImages(in: target, newestFirst: true)
         case .pinnedFolder(let url), .customFolder(let url):
             loadImages(in: url)
@@ -1220,7 +1234,7 @@ private struct PDFInAppFolderImagePickerSheet: View {
         panel.allowsMultipleSelection = false
         panel.prompt = "打开文件夹"
         panel.message = "选择包含图片的文件夹"
-        if let cur = state.currentFolderURL {
+        if let cur = context.currentFolderURL {
             panel.directoryURL = cur
         }
         guard panel.runModal() == .OK, let folder = panel.url else { return }

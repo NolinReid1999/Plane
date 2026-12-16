@@ -126,8 +126,26 @@ final class NativeCaptureEngine {
         Set(NSApp.windows.map(\.windowNumber))
     }
 
+    static var pinnedWindowNumbers: Set<Int> {
+        Set(NSApp.windows.filter { $0 is PinnedScreenshotWindow }.map(\.windowNumber))
+    }
+
     static var ownChromePanelNumbers: Set<Int> {
-        Set(NSApp.windows.filter { $0 is NSPanel }.map(\.windowNumber))
+        Set(NSApp.windows.filter { ($0 is NSPanel) && !($0 is PinnedScreenshotWindow) }.map(\.windowNumber))
+    }
+
+    static func excludedOwnWindowNumbers(
+        includeOwnApp: Bool,
+        includePinnedWindows: Bool? = nil
+    ) -> Set<Int> {
+        let includePinned = includePinnedWindows ?? CapturePreferences.shared.includePinnedWindowsInCapture
+        var excluded = includeOwnApp ? ownChromePanelNumbers : ownWindowNumbers
+        if includePinned {
+            excluded.subtract(pinnedWindowNumbers)
+        } else {
+            excluded.formUnion(pinnedWindowNumbers)
+        }
+        return excluded
     }
 
     /// 桌面图标（Finder 桌面层）与桌面小组件（通知中心进程的桌面层窗口）— 按设置在截图/录屏时排除
@@ -153,7 +171,7 @@ final class NativeCaptureEngine {
         includeOwnApp: Bool = false
     ) async throws -> [CGDirectDisplayID: FrozenDisplaySnapshot] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let ownExcluded = includeOwnApp ? Self.ownChromePanelNumbers : Self.ownWindowNumbers
+        let ownExcluded = Self.excludedOwnWindowNumbers(includeOwnApp: includeOwnApp)
         var excludedWindows = content.windows.filter { win in
             ownExcluded.contains(Int(win.windowID)) || extraExcludedIDs.contains(win.windowID)
         }
@@ -198,7 +216,7 @@ final class NativeCaptureEngine {
             throw NSError(domain: "LiteView.Capture", code: -2, userInfo: [NSLocalizedDescriptionKey: "未找到 ScreenCaptureKit 显示器"])
         }
 
-        let ownExcluded = includeOwnApp ? Self.ownChromePanelNumbers : Self.ownWindowNumbers
+        let ownExcluded = Self.excludedOwnWindowNumbers(includeOwnApp: includeOwnApp)
         var excludedWindows = content.windows.filter { win in
             ownExcluded.contains(Int(win.windowID)) || extraExcludedWindowIDs.contains(win.windowID)
         }
@@ -381,7 +399,9 @@ final class NativeCaptureEngine {
     func enumerateCapturableWindows(excludingOwnApp: Bool = true) async throws -> [WindowCaptureTarget] {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        let ownExcluded = excludingOwnApp ? Self.ownWindowNumbers : Self.ownChromePanelNumbers
+        let includePinned = CapturePreferences.shared.includePinnedWindowsInCapture
+        let pinnedIDs = Self.pinnedWindowNumbers
+        let ownExcluded = Self.excludedOwnWindowNumbers(includeOwnApp: !excludingOwnApp, includePinnedWindows: includePinned)
         let shareableByID = Dictionary(uniqueKeysWithValues: content.windows.map { ($0.windowID, $0) })
 
         guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
@@ -396,12 +416,13 @@ final class NativeCaptureEngine {
             guard seen.insert(windowID).inserted else { continue }
             if ownExcluded.contains(Int(windowID)) { continue }
 
+            let isPinnedWindow = includePinned && pinnedIDs.contains(Int(windowID))
             let scWin = shareableByID[windowID]
             let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? scWin?.owningApplication?.processID ?? 0
-            if excludingOwnApp && ownerPID == ownPID { continue }
+            if excludingOwnApp && ownerPID == ownPID && !isPinnedWindow { continue }
 
             let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? scWin?.windowLayer ?? 0
-            guard layer == 0 || layer == 25 else { continue } // Normal windows + menu popovers
+            guard layer == 0 || layer == 25 || isPinnedWindow else { continue } // Normal windows + menu popovers + pinned windows
 
             guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
                   let quartzBounds = CGRect(dictionaryRepresentation: boundsDict)?.standardized,
@@ -468,13 +489,186 @@ final class NativeCaptureEngine {
                 let minExpectedW = logicalW * expectedScale * 0.96
                 let minExpectedH = logicalH * expectedScale * 0.96
                 if CGFloat(cg.width) >= minExpectedW && CGFloat(cg.height) >= minExpectedH {
-                    return (cg, expectedScale)
+                    let finalImage = includeShadow
+                        ? Self.trimExcessTransparentShadowPadding(from: cg, keepPaddingPx: Int((4 * expectedScale).rounded()))
+                        : cg
+                    return (finalImage, expectedScale)
                 }
             }
         }
 
         // Strict fallback: pixel-aligned display rect capture at native Retina scale
         return try await captureAreaLive(appKitRect: target.frameAppKit, showsCursor: showsCursor)
+    }
+
+    /// 普通窗口截图包含原生阴影时：裁掉 ScreenCaptureKit 四周多余的极低透明度废边（alpha <= 3），保留紧凑完整的原生柔和阴影
+    nonisolated static func trimExcessTransparentShadowPadding(from cgImage: CGImage, keepPaddingPx: Int = 8) -> CGImage {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w >= 32, h >= 32 else { return cgImage }
+        let alphaInfo = cgImage.alphaInfo
+        if alphaInfo == .none || alphaInfo == .noneSkipFirst || alphaInfo == .noneSkipLast {
+            return cgImage
+        }
+
+        let bytesPerRow = w * 4
+        var buffer = [UInt8](repeating: 0, count: h * bytesPerRow)
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: &buffer,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return cgImage
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var minX = w
+        var maxX = -1
+        var minY = h
+        var maxY = -1
+        let threshold: UInt8 = 4
+        for y in 0..<h {
+            let rowStart = y * bytesPerRow
+            for x in 0..<w {
+                if buffer[rowStart + x * 4 + 3] >= threshold {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        guard maxX > minX, maxY > minY else { return cgImage }
+
+        let cropMinX = max(0, minX - keepPaddingPx)
+        let cropMinY = max(0, minY - keepPaddingPx)
+        let cropMaxX = min(w - 1, maxX + keepPaddingPx)
+        let cropMaxY = min(h - 1, maxY + keepPaddingPx)
+        let cropRect = CGRect(
+            x: cropMinX,
+            y: cropMinY,
+            width: cropMaxX - cropMinX + 1,
+            height: cropMaxY - cropMinY + 1
+        )
+        if cropRect.width >= CGFloat(w - 6) && cropRect.height >= CGFloat(h - 6) {
+            return cgImage
+        }
+        guard let cropped = cgImage.cropping(to: cropRect) else { return cgImage }
+        return makeStandaloneCGImage(from: cropped) ?? cropped
+    }
+
+    /// 钉图浮窗专用：若图片是带四周透明阴影留白的窗口截图，自动紧贴不透明窗口实体裁切，避免钉图外框线悬空在透明阴影外圈
+    nonisolated static func trimWindowShadowHaloForPinning(from cgImage: CGImage) -> CGImage {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w >= 80, h >= 60 else { return cgImage }
+        let alphaInfo = cgImage.alphaInfo
+        if alphaInfo == .none || alphaInfo == .noneSkipFirst || alphaInfo == .noneSkipLast {
+            return cgImage
+        }
+
+        let bytesPerRow = w * 4
+        var buffer = [UInt8](repeating: 0, count: h * bytesPerRow)
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: &buffer,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return cgImage
+        }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        @inline(__always) func alphaAt(_ x: Int, _ y: Int) -> UInt8 {
+            buffer[y * bytesPerRow + x * 4 + 3]
+        }
+
+        for x in stride(from: 0, to: w, by: max(1, w / 64)) {
+            if alphaAt(x, 0) >= 220 || alphaAt(x, h - 1) >= 220 { return cgImage }
+        }
+        for y in stride(from: 0, to: h, by: max(1, h / 64)) {
+            if alphaAt(0, y) >= 220 || alphaAt(w - 1, y) >= 220 { return cgImage }
+        }
+
+        var minX = w
+        var maxX = -1
+        var minY = h
+        var maxY = -1
+        for y in 0..<h {
+            let rowStart = y * bytesPerRow
+            for x in 0..<w {
+                if buffer[rowStart + x * 4 + 3] >= 245 {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+        guard maxX - minX >= 60, maxY - minY >= 40 else { return cgImage }
+
+        let leftInset = minX
+        let rightInset = (w - 1) - maxX
+        let topInset = minY
+        let bottomInset = (h - 1) - maxY
+        guard leftInset >= 4, rightInset >= 4, topInset >= 4, bottomInset >= 4 else { return cgImage }
+
+        let bw = maxX - minX + 1
+        let bh = maxY - minY + 1
+        let cornerSkipX = max(8, Int(Double(bw) * 0.14))
+        let cornerSkipY = max(8, Int(Double(bh) * 0.14))
+        let probeIn = 3
+        let topY = min(maxY, minY + probeIn)
+        let botY = max(minY, maxY - probeIn)
+        let leftX = min(maxX, minX + probeIn)
+        let rightX = max(minX, maxX - probeIn)
+
+        var sampled = 0
+        var opaqueHits = 0
+        if minX + cornerSkipX < maxX - cornerSkipX {
+            for x in stride(from: minX + cornerSkipX, through: maxX - cornerSkipX, by: max(1, bw / 48)) {
+                sampled += 2
+                if alphaAt(x, topY) >= 235 { opaqueHits += 1 }
+                if alphaAt(x, botY) >= 235 { opaqueHits += 1 }
+            }
+        }
+        if minY + cornerSkipY < maxY - cornerSkipY {
+            for y in stride(from: minY + cornerSkipY, through: maxY - cornerSkipY, by: max(1, bh / 48)) {
+                sampled += 2
+                if alphaAt(leftX, y) >= 235 { opaqueHits += 1 }
+                if alphaAt(rightX, y) >= 235 { opaqueHits += 1 }
+            }
+        }
+        guard sampled > 0, Double(opaqueHits) / Double(sampled) >= 0.82 else { return cgImage }
+
+        let cropRect = CGRect(x: minX, y: minY, width: bw, height: bh)
+        guard let cropped = cgImage.cropping(to: cropRect) else { return cgImage }
+        return makeStandaloneCGImage(from: cropped) ?? cropped
+    }
+
+    private nonisolated static func makeStandaloneCGImage(from cropped: CGImage) -> CGImage? {
+        guard let cs = cropped.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil,
+                width: cropped.width,
+                height: cropped.height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.interpolationQuality = .none
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: cropped.width, height: cropped.height))
+        return ctx.makeImage()
     }
 
     // MARK: - Vision OCR

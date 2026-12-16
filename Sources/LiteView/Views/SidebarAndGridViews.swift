@@ -921,6 +921,26 @@ struct PhotoGridView: View {
                         .frame(height: 15)
                         .opacity(0.35)
 
+                    // 3.25 高级 PDF 按钮（位于拼图左侧；点击高亮开启多选模式，单图多图均可，默认每张图一页）
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.togglePDFSelectionMode()
+                        }
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(vm.isPDFSelectionMode ? Color.accentColor : Color.primary)
+                            .frame(width: 32, height: 30)
+                            .background(
+                                Circle()
+                                    .fill(vm.isPDFSelectionMode ? Color.accentColor.opacity(0.16) : Color.clear)
+                                    .frame(width: 30, height: 30)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(vm.isPDFSelectionMode ? "取消高级 PDF 选择" : "高级 PDF（单选或多选图片后点击右侧完成，默认每图一页）")
+
                     // 3.3 拼图按钮（位于多选左侧；点击采用标注工具同款高亮并开启多选模式，右侧删除按钮变为完成按钮）
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
@@ -944,8 +964,9 @@ struct PhotoGridView: View {
                     // 3.4 多选按钮（纯图标，采用标注工具同款高亮）
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
-                            if vm.isCollageSelectionMode {
+                            if vm.isCollageSelectionMode || vm.isPDFSelectionMode {
                                 vm.isCollageSelectionMode = false
+                                vm.isPDFSelectionMode = false
                                 vm.isMultiSelectMode = false
                                 vm.selectedEntryIDs.removeAll()
                                 vm.selectedEntryOrder.removeAll()
@@ -958,10 +979,11 @@ struct PhotoGridView: View {
                             }
                         }
                     } label: {
-                        let regularMultiActive = vm.isMultiSelectMode && !vm.isCollageSelectionMode
+                        let specialModeActive = vm.isCollageSelectionMode || vm.isPDFSelectionMode
+                        let regularMultiActive = vm.isMultiSelectMode && !specialModeActive
                         Image(systemName: vm.isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle")
                             .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle((regularMultiActive || vm.isCollageSelectionMode) ? Color.accentColor : Color.primary)
+                            .foregroundStyle((regularMultiActive || specialModeActive) ? Color.accentColor : Color.primary)
                             .frame(width: 32, height: 30)
                             .background(
                                 Circle()
@@ -980,12 +1002,17 @@ struct PhotoGridView: View {
                 .blocksWindowDrag()
                 .glassEffect(.regular.interactive(), in: .capsule)
 
-                // 4. 最右侧圆形按钮：拼图选择态下切换为绿色「完成」按钮，普通态下为红色「删除」按钮
-                if vm.isCollageSelectionMode {
+                // 4. 最右侧圆形按钮：拼图 / 高级 PDF 选择态下切换为绿色「完成」按钮，普通态下为红色「删除」按钮
+                if vm.isCollageSelectionMode || vm.isPDFSelectionMode {
                     let count = vm.selectedCollageImageCount
+                    let isPDFMode = vm.isPDFSelectionMode
                     Button {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            vm.enterCollageModeFromGridSelection()
+                            if isPDFMode {
+                                vm.enterPDFStudioModeFromGridSelection()
+                            } else {
+                                vm.enterCollageModeFromGridSelection()
+                            }
                         }
                     } label: {
                         Image(systemName: "checkmark")
@@ -999,7 +1026,11 @@ struct PhotoGridView: View {
                     .layoutPriority(1)
                     .blocksWindowDrag()
                     .glassEffect(.regular.interactive(), in: .circle)
-                    .help(count > 0 ? "完成选择并进入拼图模式（已选 \(count) 张图片）" : "请先点选要拼图的图片")
+                    .help(
+                        isPDFMode
+                            ? (count > 0 ? "完成选择并进入高级 PDF 模式（已选 \(count) 张图片，默认每图一页）" : "请先点选要加入 PDF 的图片")
+                            : (count > 0 ? "完成选择并进入拼图模式（已选 \(count) 张图片）" : "请先点选要拼图的图片")
+                    )
                 } else {
                     Button {
                         vm.deleteSelectedInGrid()

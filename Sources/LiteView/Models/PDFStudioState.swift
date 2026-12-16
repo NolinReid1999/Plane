@@ -465,6 +465,77 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         refreshEstimatedPDFSize(debounced: false)
     }
 
+    /// 批量多图初始化（默认每张图独立占一页，供网格多选进入高级 PDF 使用）
+    init(
+        initialImages: [(image: CGImage, title: String, sourceURL: URL?)],
+        currentFolderURL: URL?,
+        folderImageEntries: [PhotoEntry],
+        pinnedFolderURLs: [URL] = [],
+        favoriteImageURLs: [URL] = [],
+        captureHistoryRootURL: URL? = nil,
+        captureHistorySubfolders: [URL] = [],
+        isPhotosSidebarVisible: Bool = true,
+        defaultPreset: PDFPageSizePreset = .a4
+    ) {
+        let firstTitle = initialImages.first?.title ?? "Plane-文档"
+        let baseName = URL(fileURLWithPath: firstTitle).deletingPathExtension().lastPathComponent
+        self.suggestedDocumentName = baseName.isEmpty ? "Plane-文档" : baseName
+        self.currentFolderURL = currentFolderURL ?? initialImages.first?.sourceURL?.deletingLastPathComponent()
+        self.folderImageEntries = folderImageEntries.filter { $0.mediaKind == .image && $0.url != nil }
+        self.pinnedFolderURLs = pinnedFolderURLs
+        self.favoriteImageURLs = favoriteImageURLs
+        self.captureHistoryRootURL = captureHistoryRootURL ?? CapturePreferences.shared.saveDirectoryURL(for: .screenshot)
+        self.captureHistorySubfolders = captureHistorySubfolders
+        self.isPhotosSidebarVisible = isPhotosSidebarVisible
+
+        var builtPages: [PDFStudioPage] = []
+        for entry in initialImages {
+            var page = PDFStudioPage(
+                id: UUID(),
+                sizePreset: defaultPreset,
+                orientation: .portrait,
+                marginPt: 28,
+                items: [],
+                annotations: []
+            )
+            var item = PDFPlacedImageItem(
+                title: entry.title,
+                sourceURL: entry.sourceURL,
+                originalCGImage: entry.image
+            )
+            item.normalizedFrame = Self.fittedNormalizedFrame(
+                imageAspect: item.effectiveAspectRatio,
+                pageSize: page.pageSizePoints,
+                marginPt: page.marginPt
+            )
+            page.items = [item]
+            builtPages.append(page)
+        }
+        if builtPages.isEmpty {
+            builtPages.append(PDFStudioPage(sizePreset: defaultPreset, orientation: .portrait, marginPt: 28))
+        }
+
+        self.pages = builtPages
+        self.selectedPageID = builtPages[0].id
+        self.selectedImageID = nil
+
+        syncDraftCropToSelectedImage()
+        refreshSelectedImageEditorAssets()
+        refreshEstimatedPDFSize(debounced: false)
+    }
+
+    func makeImagePickerContext() -> InAppImagePickerContext {
+        InAppImagePickerContext(
+            currentFolderURL: currentFolderURL,
+            folderImageEntries: folderImageEntries,
+            pinnedFolderURLs: pinnedFolderURLs,
+            favoriteImageURLs: favoriteImageURLs,
+            captureHistoryRootURL: captureHistoryRootURL,
+            captureHistorySubfolders: captureHistorySubfolders,
+            isPhotosSidebarVisible: isPhotosSidebarVisible
+        )
+    }
+
     deinit {
         assetRefreshTask?.cancel()
         sizeEstimateTask?.cancel()
