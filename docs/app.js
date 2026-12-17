@@ -61,6 +61,33 @@
     if (e.key === "Escape") closeDlMenus();
   });
 
+  // Auto-resolve latest direct .dmg / .exe asset URLs from GitHub Releases
+  (async function syncLatestDirectDownloads() {
+    const macLink = document.querySelector('[data-direct-dl="mac"]');
+    const winLink = document.querySelector('[data-direct-dl="win"]');
+    if (!macLink && !winLink) return;
+    try {
+      const res = await fetch("https://api.github.com/repos/NolinReid1999/Plane/releases/latest", {
+        headers: { Accept: "application/vnd.github+json" }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const assets = Array.isArray(data.assets) ? data.assets : [];
+      const dmg = assets.find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".dmg"));
+      const exe = assets.find((a) => typeof a.name === "string" && /\.(exe|msi|msix)$/i.test(a.name));
+      if (macLink && dmg?.browser_download_url) {
+        macLink.href = dmg.browser_download_url;
+        macLink.setAttribute("download", dmg.name);
+      }
+      if (winLink && exe?.browser_download_url) {
+        winLink.href = exe.browser_download_url;
+        winLink.removeAttribute("target");
+        winLink.removeAttribute("rel");
+        winLink.setAttribute("download", exe.name);
+      }
+    } catch (_) {}
+  })();
+
   // Page 03 Interactive Interface Switcher
   const stageFrame = document.getElementById("stageFrame");
   const stageImg = document.getElementById("stageImg");

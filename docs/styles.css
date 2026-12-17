@@ -363,7 +363,7 @@ button {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  min-width: 248px;
+  min-width: 266px;
   background: var(--bg-raised);
   border: 1px solid var(--line-strong);
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.16);
