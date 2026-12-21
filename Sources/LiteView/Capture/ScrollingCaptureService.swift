@@ -37,8 +37,30 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
 
     private var stream: SCStream?
     private let sampleQueue = DispatchQueue(label: "com.nolin.LiteView.scrollingCapture", qos: .userInteractive)
+    private final class LazyCIContextBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var context: CIContext?
+
+        func createCGImage(_ ci: CIImage, from rect: CGRect, format: CIFormat, colorSpace: CGColorSpace) -> CGImage? {
+            let ctx: CIContext = lock.withLock {
+                if let existing = context { return existing }
+                let created = CIContext(options: [.cacheIntermediates: false])
+                context = created
+                return created
+            }
+            return ctx.createCGImage(ci, from: rect, format: format, colorSpace: colorSpace)
+        }
+
+        func release() {
+            lock.withLock {
+                context?.clearCaches()
+                context = nil
+            }
+        }
+    }
+
     private nonisolated let stitchEngine = BidirectionalScrollStitchEngine()
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private nonisolated let ciContextBox = LazyCIContextBox()
 
     private var borderPanel: NSPanel?
     private var hudPanel: NSPanel?
@@ -191,16 +213,24 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
         removeKeyMonitors()
         stopStreamOnly()
 
+        borderPanel?.contentView?.layer?.contents = nil
+        borderPanel?.contentView = nil
         borderPanel?.close()
         borderPanel = nil
+        hudPanel?.contentView?.layer?.contents = nil
+        hudPanel?.contentView = nil
         hudPanel?.close()
         hudPanel = nil
         previewImage = nil
+        stitchEngine.reset()
+        ciContextBox.release()
         if silent {
             onComplete = nil
             onError = nil
             onCancel = nil
         }
+        CATransaction.flush()
+        LiteViewMemoryReclaimer.scheduleDeepReclaim()
     }
 
     private func startExclusiveFallbackPolling() {
@@ -349,7 +379,7 @@ extension ScrollingCaptureCoordinator: SCStreamOutput, SCStreamDelegate {
         let ci = CIImage(cvPixelBuffer: pb)
         let rect = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
         let cs = ci.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let cg = ciContext.createCGImage(ci, from: rect, format: .BGRA8, colorSpace: cs) else { return }
+        guard let cg = ciContextBox.createCGImage(ci, from: rect, format: .BGRA8, colorSpace: cs) else { return }
         ingestFrame(cg)
     }
 

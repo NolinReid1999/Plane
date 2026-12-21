@@ -1039,6 +1039,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var isInitialized = false
     private var isMenuOpen = false
+    private var idleTeardownWorkItem: DispatchWorkItem?
 
     private override init() {
         super.init()
@@ -1063,37 +1064,55 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         isInitialized = true
 
-        ensurePersistentMenuContent()
         installObservers()
         setStatusItemVisible(CapturePreferences.shared.showMenuBarIcon)
         refreshStatusItemIcon()
     }
 
-    private func ensurePersistentMenuContent() {
-        guard hostingView == nil else { return }
-        let rootView = MenuBarControlPopoverView(
-            coordinator: CaptureWorkflowCoordinator.shared,
-            prefs: CapturePreferences.shared,
-            quickAccess: QuickAccessManager.shared,
-            recording: NativeRecordingCoordinator.shared,
-            uiState: panelUIState,
-            onCloseMenu: { [weak self] in
-                self?.closeMenu()
-            },
-            onOpenMain: { [weak self] in
-                self?.onOpenMainWindow?()
-            },
-            onOpenSettings: { [weak self] in
-                self?.onOpenSettings?()
-            }
-        )
-        let hv = NSHostingView(rootView: rootView)
-        hv.sizingOptions = .intrinsicContentSize
-        hv.translatesAutoresizingMaskIntoConstraints = true
-        self.hostingView = hv
+    private func ensureMenuContent() {
+        idleTeardownWorkItem?.cancel()
+        idleTeardownWorkItem = nil
+        if hostingView == nil {
+            let rootView = MenuBarControlPopoverView(
+                coordinator: CaptureWorkflowCoordinator.shared,
+                prefs: CapturePreferences.shared,
+                quickAccess: QuickAccessManager.shared,
+                recording: NativeRecordingCoordinator.shared,
+                uiState: panelUIState,
+                onCloseMenu: { [weak self] in
+                    self?.closeMenu()
+                },
+                onOpenMain: { [weak self] in
+                    self?.onOpenMainWindow?()
+                },
+                onOpenSettings: { [weak self] in
+                    self?.onOpenSettings?()
+                }
+            )
+            let hv = NSHostingView(rootView: rootView)
+            hv.sizingOptions = .intrinsicContentSize
+            hv.translatesAutoresizingMaskIntoConstraints = true
+            self.hostingView = hv
+            contentMenuItem.view = hv
+        }
+        if statusMenu.items.first !== contentMenuItem {
+            statusMenu.items = [contentMenuItem]
+        }
         updateHostingViewSize()
-        contentMenuItem.view = hv
-        statusMenu.items = [contentMenuItem]
+    }
+
+    /// 空闲常驻后台时卸载菜单栏 SwiftUI 宿主视图树与历史缩略图，释放约 6.5 MB 常驻内存；下次点击菜单栏时按需瞬间重建
+    func releaseMenuContentIfClosed() {
+        guard !isMenuOpen else { return }
+        idleTeardownWorkItem?.cancel()
+        idleTeardownWorkItem = nil
+        contentMenuItem.view = nil
+        hostingView?.removeFromSuperview()
+        hostingView = nil
+        statusMenu.removeAllItems()
+        QuickAccessManager.shared.releaseRecentHistoryThumbnailsForIdle()
+        CATransaction.flush()
+        LiteViewMemoryReclaimer.scheduleDeepReclaim()
     }
 
     private func installObservers() {
@@ -1152,7 +1171,6 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func setStatusItemVisible(_ visible: Bool) {
         if visible {
             if statusItem == nil {
-                ensurePersistentMenuContent()
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
                 item.menu = statusMenu
                 statusItem = item
@@ -1161,6 +1179,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         } else if let existing = statusItem {
             NSStatusBar.system.removeStatusItem(existing)
             statusItem = nil
+            releaseMenuContentIfClosed()
         }
     }
 
@@ -1211,8 +1230,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func scheduleHostingResize() {
+        guard isMenuOpen, hostingView != nil else { return }
         DispatchQueue.main.async { [weak self] in
-            self?.updateHostingViewSize()
+            guard let self, self.isMenuOpen else { return }
+            self.updateHostingViewSize()
         }
     }
 
@@ -1229,13 +1250,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: - NSMenuDelegate
 
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        idleTeardownWorkItem?.cancel()
+        idleTeardownWorkItem = nil
+        ensureMenuContent()
+    }
+
     func menuWillOpen(_ menu: NSMenu) {
+        idleTeardownWorkItem?.cancel()
+        idleTeardownWorkItem = nil
         isMenuOpen = true
+        QuickAccessManager.shared.isMenuBarPopoverVisible = true
         panelUIState.timedTileMode = .collapsed
         panelUIState.menuSessionID &+= 1
+        ensureMenuContent()
         if CapturePreferences.shared.menuBarShowRecentHistory
-            && !CapturePreferences.shared.menuBarCompactHistoryInBottomBar
-            && QuickAccessManager.shared.recentHistory.isEmpty {
+            && !CapturePreferences.shared.menuBarCompactHistoryInBottomBar {
             QuickAccessManager.shared.hydrateRecentHistoryOnDemand()
         }
         updateHostingViewSize()
@@ -1243,8 +1273,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         isMenuOpen = false
+        QuickAccessManager.shared.isMenuBarPopoverVisible = false
         panelUIState.timedTileMode = .collapsed
         panelUIState.menuSessionID &+= 1
+        // 3 秒内连续点击菜单栏保持 0ms 热态；闲置 3 秒后自动卸载 SwiftUI 宿主与历史缩略图，将后台内存压至最低
+        idleTeardownWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.releaseMenuContentIfClosed()
+        }
+        idleTeardownWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
     }
 }
 

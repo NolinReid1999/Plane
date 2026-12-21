@@ -23,6 +23,7 @@ enum LiteViewMemoryReclaimer {
     }()
 
     static func reclaimNow() {
+        URLCache.shared.removeAllCachedResponses()
         malloc_zone_pressure_relief(nil, 0)
         if let flush = deferredReclaimFlush {
             var reclaimed: UInt64 = 0
@@ -50,12 +51,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var onOpenURLs: (([URL]) -> Void)?
     var onReopenMainWindow: (() -> Void)?
     var onDidFinishLaunching: ((Bool) -> Void)?
+    var onBootstrapFromScene: (() -> Void)?
     var pendingOpenURLs: [URL] = []
     var hasProcessedLaunchArguments: Bool = false
     var didFinishLaunching: Bool = false
     var hasDeliveredDidFinishLaunching: Bool = false
     /// 开机自启（Login Item）静默后台启动标记：仅驻留菜单栏，不在 Dock 显示图标也不弹出主窗口
     var launchedSilentlyAtLogin: Bool = false
+
+    func registerSceneBootstrap(_ handler: @escaping () -> Void) {
+        onBootstrapFromScene = handler
+    }
+
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        !launchedSilentlyAtLogin
+    }
 
     private func detectLoginItemLaunch(notification: Notification?) -> Bool {
         let args = ProcessInfo.processInfo.arguments
@@ -93,7 +103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("NSWindow Frame main-AppWindow") {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        if let appIcon = LiteViewBrandIcon.appIconImage() {
+        // 仅在非 .app 包（如开发态 swift run 二进制）时手动覆盖 applicationIconImage；
+        // 正式 Plane.app 已在 Info.plist 声明 CFBundleIconFile=AppIcon，由 macOS 原生按需绘制，
+        // 避免在纯后台常驻状态下触发 1024×1024 NSCGImageSnapshotRep + ColorSync LUT + CoreDockContext (~7.4 MB 常驻脏内存)
+        if !Bundle.main.bundlePath.hasSuffix(".app"),
+           let appIcon = LiteViewBrandIcon.appIconImage() {
             NSApp.applicationIconImage = appIcon
         }
         CapturePreferences.shared.applyAppAppearance()
@@ -101,6 +115,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let silentLogin = launchedSilentlyAtLogin || detectLoginItemLaunch(notification: notification)
         launchedSilentlyAtLogin = silentLogin
         didFinishLaunching = true
+
+        // 无论是否创建主窗口（含 --background 静默后台启动），立即装配菜单栏图标与全局回调
+        onBootstrapFromScene?()
 
         if silentLogin {
             // 开机自启：纯后台常驻菜单栏，隐藏 Dock 图标并先隐身 SwiftUI 自动创建的空主窗（待回调注册后再彻底关闭）
@@ -555,7 +572,7 @@ final class AppWindowRegistry: ObservableObject {
         weak var window: NSWindow?
     }
 
-    let primaryViewModel = AppViewModel()
+    let primaryViewModel = AppViewModel(deferInitialMedia: true)
     private var primaryClaimedByWindowID: UUID? = nil
     private var entries: [UUID: Entry] = [:]
     private var activeWindowID: UUID? = nil
@@ -580,7 +597,7 @@ final class AppWindowRegistry: ObservableObject {
             CaptureWorkflowCoordinator.shared.appViewModel = primaryViewModel
             return primaryViewModel
         }
-        let fresh = AppViewModel()
+        let fresh = AppViewModel(deferInitialMedia: true)
         entries[windowSessionID] = Entry(vm: fresh, window: nil)
         activeWindowID = windowSessionID
         activeViewModel = fresh
@@ -925,11 +942,18 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                     self?.interactionGuard = nil
                     // 1. 卸载主界面视图树并释放本窗口的大图解码、渲染管道、网格缩略图与视频等全部重型内存
                     self?.vm?.releaseHeavyMemoryForBackground()
+                    if let contentView = window?.contentView {
+                        contentView.needsLayout = true
+                        contentView.layoutSubtreeIfNeeded()
+                    }
                     if let sid = self?.windowSessionID {
                         AppWindowRegistry.shared.unregister(windowSessionID: sid)
                     }
-                    // 2. 若无其他可见主/设置窗口，立刻转为纯后台 Accessory，Dock 栏图标消失
+                    // 2. 若无其他可见主/设置窗口，立刻转为纯后台 Accessory，Dock 栏图标消失并清理闲置菜单栏宿主
                     LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows(excluding: window)
+                    if NSApp.activationPolicy() == .accessory {
+                        MenuBarController.shared.releaseMenuContentIfClosed()
+                    }
                     CATransaction.flush()
                     LiteViewMemoryReclaimer.reclaimNow()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
@@ -1057,10 +1081,18 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
                         SettingsWindowConfigurator.savedSettingsWindowFrame = window.frame
                     }
                     SettingsNavigationState.shared.isSettingsWindowVisible = false
+                    // 强制在窗口隐藏前同步刷新 SwiftUI 内容树，确保 SettingsWindowView 立刻卸载而不是在离屏窗口中永久滞留
+                    if let contentView = window?.contentView {
+                        contentView.needsLayout = true
+                        contentView.layoutSubtreeIfNeeded()
+                    }
                     AppleOfficialIconCache.clear()
                     LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows(excluding: window)
+                    if NSApp.activationPolicy() == .accessory {
+                        MenuBarController.shared.releaseMenuContentIfClosed()
+                    }
                     CATransaction.flush()
-                    LiteViewMemoryReclaimer.reclaimNow()
+                    LiteViewMemoryReclaimer.scheduleDeepReclaim()
                 }
             }
             windowObservers.append(closeToken)
@@ -1087,7 +1119,14 @@ private struct MainWindowSceneHostView: View {
         self.onPresentOnboardingIfNeeded = onPresentOnboardingIfNeeded
         let sid = UUID()
         _windowSessionID = State(initialValue: sid)
-        _vm = StateObject(wrappedValue: AppWindowRegistry.shared.allocateViewModel(for: sid))
+        let silent = appDelegate.launchedSilentlyAtLogin
+        _vm = StateObject(wrappedValue: {
+            let allocated = AppWindowRegistry.shared.allocateViewModel(for: sid)
+            if !silent && !allocated.isMainWindowVisible {
+                allocated.isMainWindowVisible = true
+            }
+            return allocated
+        }())
     }
 
     var body: some View {
@@ -1115,15 +1154,16 @@ private struct MainWindowSceneHostView: View {
                 vm.releaseHeavyMemoryForBackground()
                 return
             }
-            vm.restoreCurrentMediaIfNeeded()
             var openedExternalFiles = false
             if let queuedNewWinURLs = AppWindowRegistry.shared.takePendingURLsForNewWindow() {
                 openedExternalFiles = true
+                if !vm.isMainWindowVisible { vm.isMainWindowVisible = true }
                 vm.open(urls: queuedNewWinURLs)
             } else {
                 let pendingURLs = appDelegate.drainPendingOpenURLs()
                 if !pendingURLs.isEmpty {
                     openedExternalFiles = true
+                    if !vm.isMainWindowVisible { vm.isMainWindowVisible = true }
                     vm.open(urls: pendingURLs)
                 } else if !appDelegate.hasProcessedLaunchArguments {
                     appDelegate.hasProcessedLaunchArguments = true
@@ -1134,11 +1174,15 @@ private struct MainWindowSceneHostView: View {
                     }
                     if !fileURLs.isEmpty {
                         openedExternalFiles = true
+                        if !vm.isMainWindowVisible { vm.isMainWindowVisible = true }
                         vm.open(urls: fileURLs)
                     }
                 }
             }
             appDelegate.hasProcessedLaunchArguments = true
+            if !openedExternalFiles {
+                vm.restoreCurrentMediaIfNeeded()
+            }
 
             if !openedExternalFiles && !OnboardingWindowController.hasCompletedOnboarding {
                 DispatchQueue.main.async {
@@ -1176,7 +1220,7 @@ struct LiteViewApp: App {
         })
     }
 
-    private func openOrFocusMainWindow(centerOnScreen: Bool = false) {
+    private func openOrFocusMainWindow(centerOnScreen: Bool = false, restoreMediaIfNeeded: Bool = true) {
         appDelegate.launchedSilentlyAtLogin = false
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -1192,7 +1236,9 @@ struct LiteViewApp: App {
             if !targetVM.isMainWindowVisible {
                 targetVM.isMainWindowVisible = true
             }
-            targetVM.restoreCurrentMediaIfNeeded()
+            if restoreMediaIfNeeded {
+                targetVM.restoreCurrentMediaIfNeeded()
+            }
             existing.deminiaturize(nil)
             existing.makeKeyAndOrderFront(nil)
         } else {
@@ -1200,7 +1246,9 @@ struct LiteViewApp: App {
             if !vm.isMainWindowVisible {
                 vm.isMainWindowVisible = true
             }
-            vm.restoreCurrentMediaIfNeeded()
+            if restoreMediaIfNeeded {
+                vm.restoreCurrentMediaIfNeeded()
+            }
             LiquidGlassWindowConfigurator.shouldCenterNextAppearance = true
             openWindow(id: "main")
         }
@@ -1286,7 +1334,7 @@ struct LiteViewApp: App {
                     windowRegistry.pendingURLsForNewWindow = urls
                     openWindow(id: "main")
                 } else {
-                    openOrFocusMainWindow(centerOnScreen: true)
+                    openOrFocusMainWindow(centerOnScreen: true, restoreMediaIfNeeded: false)
                     windowRegistry.activeViewModel.open(urls: urls)
                 }
             }
@@ -1295,6 +1343,11 @@ struct LiteViewApp: App {
     }
 
     var body: some Scene {
+        let _ = appDelegate.registerSceneBootstrap {
+            MainActor.assumeIsolated {
+                self.setupAppCallbacksIfNeeded()
+            }
+        }
         WindowGroup(id: "main") {
             MainWindowSceneHostView(
                 appDelegate: appDelegate,

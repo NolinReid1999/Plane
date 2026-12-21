@@ -923,7 +923,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-        init() {
+    init(deferInitialMedia: Bool = false) {
         loadSavedAddedEntries()
         refreshCaptureHistorySubfolders()
         videoPlayer.isLooping = videoDefaultLooping
@@ -931,10 +931,16 @@ final class AppViewModel: ObservableObject {
         videoPlayer.isMuted = videoDefaultMuted
         videoPlayer.volume = videoDefaultVolume
 
-        entries = ImageCacheService.shared.makeDemoEntries()
         currentFolderURL = nil
         sidebarSelection = .currentFolder
-        selectImage(at: 0, deferPreload: true)
+        if deferInitialMedia {
+            isMainWindowVisible = false
+            hasReleasedEntriesForBackground = true
+            entries = []
+        } else {
+            entries = ImageCacheService.shared.makeDemoEntries()
+            selectImage(at: 0, deferPreload: true)
+        }
 
         NotificationCenter.default.addObserver(forName: Notification.Name("LiteViewCaptureHistorySourcesChanged"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -1211,7 +1217,11 @@ final class AppViewModel: ObservableObject {
         allPhotosLibraryEntries.removeAll()
         entries.removeAll()
         cachedDisplayedGridEntries.removeAll()
+        selectedEntryIDs.removeAll()
+        selectedEntryOrder.removeAll()
+        gridScrollOffsets.removeAll()
         hasReleasedEntriesForBackground = true
+        AppleOfficialIconCache.clear()
         ImageCacheService.shared.clearFullMemoryCaches()
         ImagePipelineRenderer.shared.clearCaches()
         QuickAccessManager.shared.trimMemoryForBackground()

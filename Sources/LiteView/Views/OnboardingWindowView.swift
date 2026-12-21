@@ -94,8 +94,10 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         didInvokeCompletion = true
         completionHandler = nil
         window?.delegate = nil
+        window?.contentView = nil
         window?.close()
         window = nil
+        LiteViewMemoryReclaimer.scheduleDeepReclaim()
         if !alreadyCalled {
             cb?()
         }
@@ -107,7 +109,9 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         let alreadyCalled = didInvokeCompletion
         didInvokeCompletion = true
         completionHandler = nil
+        window?.contentView = nil
         window = nil
+        LiteViewMemoryReclaimer.scheduleDeepReclaim()
         if !alreadyCalled {
             cb?()
         }

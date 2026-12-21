@@ -16,6 +16,7 @@ import AVFoundation
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
+import ImageIO
 import ScreenCaptureKit
 import ServiceManagement
 import SwiftUI
@@ -1045,18 +1046,65 @@ struct MouseHighlightSettings: Equatable, Codable, Sendable {
 enum LiteViewBrandIcon {
     static let customMenuBarIconID = "liteview.appicon"
 
-    static func appIconImage() -> NSImage? {
-        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let img = NSImage(contentsOf: url) {
-            return img
+    static func appIconImage(maxPixelSize: Int = 256) -> NSImage? {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
+            let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            if let src = CGImageSourceCreateWithURL(url as CFURL, srcOpts as CFDictionary) {
+                let thumbOpts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCache: false,
+                    kCGImageSourceShouldCacheImmediately: true
+                ]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) {
+                    let pt = CGFloat(maxPixelSize) * 0.5
+                    return NSImage(cgImage: cg, size: NSSize(width: pt, height: pt))
+                }
+            }
+            if let img = NSImage(contentsOf: url) {
+                return img
+            }
         }
         return NSApp?.applicationIconImage
     }
 
-    /// 返回由 App 图标提取的灰色单色模板图标（支持 macOS 浅色/深色菜单栏原生自适应着色）
+    /// 返回由 App 图标提取的灰色单色模板图标（支持 macOS 浅色/深色菜单栏原生自适应着色）。
+    /// 解码到无 ICC 配置文件的 DeviceGray 位图，避免 QuartzCore 为 18pt 模板图标触发 ~4 MB ColorSync 3D LUT 转换缓存。
     static func menuBarTemplateImage(pointSize: CGFloat = 18) -> NSImage? {
-        guard let url = Bundle.main.url(forResource: "MenuBarIconTemplate", withExtension: "png"),
-              let img = NSImage(contentsOf: url) else {
+        guard let url = Bundle.main.url(forResource: "MenuBarIconTemplate", withExtension: "png") else {
+            return nil
+        }
+        let targetPx = max(18, Int((pointSize * 2.0).rounded()))
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let src = CGImageSourceCreateWithURL(url as CFURL, srcOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: targetPx,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCache: false,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary),
+               let ctx = CGContext(
+                   data: nil,
+                   width: targetPx,
+                   height: targetPx,
+                   bitsPerComponent: 8,
+                   bytesPerRow: 0,
+                   space: nil,
+                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue)
+               ) {
+                ctx.interpolationQuality = .high
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: targetPx, height: targetPx))
+                if let alphaCG = ctx.makeImage() {
+                    let img = NSImage(cgImage: alphaCG, size: NSSize(width: pointSize, height: pointSize))
+                    img.isTemplate = true
+                    return img
+                }
+            }
+        }
+        guard let img = NSImage(contentsOf: url) else {
             return nil
         }
         img.size = NSSize(width: pointSize, height: pointSize)

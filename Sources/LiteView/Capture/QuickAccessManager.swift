@@ -76,10 +76,7 @@ final class QuickAccessManager: ObservableObject {
                 self?.ensurePinnedWindowsOnTopAndCursorsReady()
             }
         }
-        // 菜单栏常驻热启动：后台预热最多 10 条 180px 极轻量缩略图（总计 <0.8MB，绝不持有 fullCGImage），实现点击菜单栏 0ms 秒开
-        Task { @MainActor [weak self] in
-            self?.hydrateRecentHistoryOnDemand()
-        }
+        // 菜单栏历史缩略图按需在展开菜单栏时加载，开机/纯后台静默常驻时不主动扫描磁盘与解码缩略图，最大化降低常驻内存
     }
 
     /// 预热或补齐菜单栏最近 10 条 180px 极轻量缩略图（常驻内存 <0.8MB，点击菜单栏立即可用）
@@ -172,7 +169,7 @@ final class QuickAccessManager: ObservableObject {
         }
     }
 
-    /// 保持菜单栏 10 条 180px 历史缩略图常驻（<0.8MB），仅剥离任何可能残余的全尺寸大图，确保菜单栏点击 0ms 秒开
+    /// 仅剥离可能残余的全尺寸大图（菜单打开态下保留 180px 缩略图）
     func releaseRecentHistoryThumbnails() {
         let hasFull = recentHistory.contains { $0.fullCGImage != nil }
         if hasFull {
@@ -194,6 +191,32 @@ final class QuickAccessManager: ObservableObject {
         }
     }
 
+    /// 后台闲置时彻底释放最近历史记录中的缩略图 CGImage（保留 URL 与元数据），下次展开菜单栏时按需秒级重建
+    func releaseRecentHistoryThumbnailsForIdle() {
+        guard !isMenuBarPopoverVisible else {
+            releaseRecentHistoryThumbnails()
+            return
+        }
+        let hasAnyImage = recentHistory.contains { $0.thumbnailCGImage != nil || $0.fullCGImage != nil }
+        if hasAnyImage {
+            recentHistory = recentHistory.map { rec in
+                CaptureRecord(
+                    id: rec.id,
+                    kind: rec.kind,
+                    url: rec.url,
+                    thumbnailCGImage: nil,
+                    fullCGImage: nil,
+                    pixelWidth: rec.pixelWidth,
+                    pixelHeight: rec.pixelHeight,
+                    scaleFactor: rec.scaleFactor,
+                    durationSeconds: rec.durationSeconds,
+                    colorSpaceName: rec.colorSpaceName,
+                    capturedAt: rec.capturedAt
+                )
+            }
+        }
+    }
+
     func trimMemoryForBackground() {
         if items.isEmpty {
             stackHostingView = nil
@@ -202,7 +225,7 @@ final class QuickAccessManager: ObservableObject {
             stackPanel?.close()
             stackPanel = nil
         }
-        releaseRecentHistoryThumbnails()
+        releaseRecentHistoryThumbnailsForIdle()
         ensurePinnedWindowsOnTopAndCursorsReady()
     }
 
@@ -300,12 +323,13 @@ final class QuickAccessManager: ObservableObject {
         if let idx = items.firstIndex(where: { $0.id == id }) {
             let old = items[idx]
             let resolvedKind = newKind ?? old.kind
+            let safeThumb = Self.downsampleCGImage(newThumbnail ?? old.thumbnailCGImage, maxPixelSize: 520)
             let updated = CaptureRecord(
                 id: old.id,
                 kind: resolvedKind,
                 url: newURL,
-                thumbnailCGImage: newThumbnail ?? old.thumbnailCGImage,
-                fullCGImage: resolvedKind == .videoRecording ? nil : (newThumbnail ?? old.fullCGImage),
+                thumbnailCGImage: safeThumb,
+                fullCGImage: nil,
                 pixelWidth: newThumbnail?.width ?? old.pixelWidth,
                 pixelHeight: newThumbnail?.height ?? old.pixelHeight,
                 scaleFactor: old.scaleFactor,
@@ -675,7 +699,7 @@ final class QuickAccessManager: ObservableObject {
                 kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCache: false,
-                kCGImageSourceShouldCacheImmediately: false
+                kCGImageSourceShouldCacheImmediately: true
             ]
             return CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary)
         }
