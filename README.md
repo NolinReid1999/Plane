@@ -15,6 +15,7 @@
 
   <p>
     <a href="#下载安装">下载安装</a> ·
+    <a href="#更新日志">更新日志</a> ·
     <a href="#八大核心能力">八大核心能力</a> ·
     <a href="#功能全景清单">功能清单</a> ·
     <a href="#默认全局快捷键">快捷键</a> ·
@@ -114,8 +115,25 @@
 
 | 平台 | 状态 | 下载渠道 |
 |---|---|---|
-| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.1` | [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
+| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.2` | [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
 | **Windows 11**（WinUI 3 / Win2D 原生） | 🚧 即将上线 | Microsoft Store（待补） · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
+
+---
+
+## 更新日志
+
+### V1.2（2026-12-21）
+- **后台常驻内存深度优化（降幅 47%–64%）**：
+  - 移除 `.app` 正式包内冗余的 `NSApp.applicationIconImage` 手动解码，消除无 Dock 图标后台模式下 ~7.4 MB 常驻 `CG Image` / ColorSync 脏内存；设置页与菜单栏模板图标同步改为轻量按需缩略图与纯 Alpha 位图。
+  - 实现真正的**零窗口静默后台启动**：开机自启时不再预建主窗口与示例图库，从访达直接打开文件时亦跳过冗余示例图加载，菜单栏与全局快捷键依旧即时就绪。
+  - 菜单栏控制面板改为**按需挂载 + 闲置 3 秒自动卸载**：连续点击保持 0ms 热响应，闲置后自动释放 SwiftUI 宿主树与历史缩略图缓存（约 6.5 MB）。
+  - 修复关闭主窗口与设置窗口后 SwiftUI 视图树在离屏窗口中滞留的问题，关窗前同步卸载视图树并回收 `AppleOfficialIconCache` 与 `URLCache`。
+  - 修复滚动长截图结束后拼接引擎切片与 `CIContext` 未即时释放的问题，缩略图解码后立即关闭 `ImageIO` 读会话。
+- **更新检查与官网直链**：设置 → 关于接入官网、GitHub 仓库与实时 GitHub Releases 版本检测；官网下载按钮支持自动解析最新正式版 `.dmg` 直链。
+
+### V1.1（2026-12-16）
+- 首个公开正式版本发布：集极速看图、20 种矢量标注、全能截录与钉图、11 大模块专业精修与本地 AI 抠图、多轨运镜视频剪辑、多页高级 PDF 排版打印与自由拼图于一体。
+- 支持独立多窗口并行、开机静默驻留、区域截图与截图标注零跳动零闪白、截图默认包含钉图及钉图自动裁除透明阴影废边。
 
 ---
 
@@ -131,8 +149,8 @@
 # 1. 构建并签名 Release 版 Plane.app（输出到 dist/Plane.app）
 ./scripts/build_app.sh
 
-# 2. 打包正式版 DMG 安装包（例：输出到 ~/Desktop/Plane-1.1.dmg）
-./scripts/build_dmg.sh 1.1 ~/Desktop
+# 2. 打包正式版 DMG 安装包（例：输出到 ~/Desktop/Plane-1.2.dmg）
+./scripts/build_dmg.sh 1.2 ~/Desktop
 
 # 3. 更换主图标原图后重新生成 AppIcon.icns 与菜单栏灰度模板图标
 swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resources
@@ -146,7 +164,7 @@ swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resource
 ├── LiteView.xcodeproj/           # Xcode 工程
 ├── Sources/LiteView/             # 原生 Swift / SwiftUI / AppKit 核心源码
 ├── Resources/
-│   ├── Info.plist                # 版本号（1.1）、权限声明与支持文件类型
+│   ├── Info.plist                # 版本号（1.2）、权限声明与支持文件类型
 │   ├── AppIcon.icns              # macOS HIG 图标包
 │   ├── MenuBarIconTemplate.png   # 菜单栏单色模板图标
 │   └── IconSource/               # 1024×1024 图标母图
