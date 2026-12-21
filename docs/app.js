@@ -49,7 +49,13 @@
       }
     });
     wrap.querySelectorAll('a[role="menuitem"]').forEach((a) => {
-      a.addEventListener("click", closeDlMenus);
+      a.addEventListener("click", (e) => {
+        if (a.getAttribute("aria-disabled") === "true") {
+          e.preventDefault();
+          return;
+        }
+        closeDlMenus();
+      });
     });
   });
 
@@ -61,31 +67,120 @@
     if (e.key === "Escape") closeDlMenus();
   });
 
-  // Auto-resolve latest direct .dmg / .exe asset URLs from GitHub Releases
-  (async function syncLatestDirectDownloads() {
+  // Auto-resolve latest direct .dmg / .exe assets across GitHub Releases
+  // Independent of manually uploaded filenames or release version numbers
+  (function initDirectDownloads() {
     const macLink = document.querySelector('[data-direct-dl="mac"]');
     const winLink = document.querySelector('[data-direct-dl="win"]');
     if (!macLink && !winLink) return;
-    try {
-      const res = await fetch("https://api.github.com/repos/NolinReid1999/Plane/releases/latest", {
-        headers: { Accept: "application/vnd.github+json" }
+
+    const RELEASES_API = "https://api.github.com/repos/NolinReid1999/Plane/releases?per_page=20";
+    const FALLBACK_PAGE = "https://github.com/NolinReid1999/Plane/releases/latest";
+    const CACHE_KEY = "plane-direct-dl-cache-v1";
+    const CACHE_TTL_MS = 5 * 60 * 1000;
+
+    function pickBestAsset(assets, extRegex, preferredRegex) {
+      const matched = assets.filter((a) => typeof a?.name === "string" && a.browser_download_url && extRegex.test(a.name));
+      if (!matched.length) return null;
+      return matched.find((a) => preferredRegex.test(a.name)) || matched[0];
+    }
+
+    function applyResolvedAsset(link, asset) {
+      if (!link || !asset?.url) return;
+      link.href = asset.url;
+      link.dataset.resolvedUrl = asset.url;
+      link.classList.remove("is-pending");
+      link.removeAttribute("aria-disabled");
+      link.removeAttribute("target");
+      link.removeAttribute("rel");
+      if (asset.name) {
+        link.setAttribute("download", asset.name);
+        link.title = `直接下载 ${asset.name}`;
+      }
+    }
+
+    function readCache() {
+      try {
+        const raw = sessionStorage.getItem(CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || Date.now() - parsed.ts > CACHE_TTL_MS) return null;
+        return parsed;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function writeCache(payload) {
+      try {
+        sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ...payload, ts: Date.now() }));
+      } catch (_) {}
+    }
+
+    let isResolved = false;
+
+    const resolvePromise = (async () => {
+      const cached = readCache();
+      if (cached) {
+        applyResolvedAsset(macLink, cached.mac);
+        applyResolvedAsset(winLink, cached.win);
+        isResolved = true;
+        return cached;
+      }
+
+      try {
+        const res = await fetch(RELEASES_API, {
+          headers: { Accept: "application/vnd.github+json" }
+        });
+        if (!res.ok) return null;
+        const releases = await res.json();
+        if (!Array.isArray(releases)) return null;
+
+        // Only scan published formal releases (newest first)
+        const formalReleases = releases.filter((r) => r && !r.draft && !r.prerelease);
+        let macAsset = null;
+        let winAsset = null;
+
+        for (const rel of formalReleases) {
+          const assets = Array.isArray(rel.assets) ? rel.assets : [];
+          if (!macAsset) {
+            const found = pickBestAsset(assets, /\.dmg$/i, /arm64|silicon|apple|universal/i);
+            if (found) macAsset = { name: found.name, url: found.browser_download_url };
+          }
+          if (!winAsset) {
+            const found =
+              pickBestAsset(assets, /\.exe$/i, /x64|win64|setup|installer/i) ||
+              pickBestAsset(assets, /\.(msi|msix)$/i, /x64|win64/i);
+            if (found) winAsset = { name: found.name, url: found.browser_download_url };
+          }
+          if (macAsset && winAsset) break;
+        }
+
+        const result = { mac: macAsset, win: winAsset };
+        applyResolvedAsset(macLink, macAsset);
+        applyResolvedAsset(winLink, winAsset);
+        writeCache(result);
+        isResolved = true;
+        return result;
+      } catch (_) {
+        isResolved = true;
+        return null;
+      }
+    })();
+
+    // Ensure clicking macOS direct download waits for asset resolution if clicked immediately after page load
+    if (macLink) {
+      macLink.addEventListener("click", async (e) => {
+        if (macLink.dataset.resolvedUrl) return;
+        e.preventDefault();
+        if (!isResolved) await resolvePromise;
+        if (macLink.dataset.resolvedUrl) {
+          window.location.assign(macLink.dataset.resolvedUrl);
+        } else {
+          window.open(FALLBACK_PAGE, "_blank", "noopener,noreferrer");
+        }
       });
-      if (!res.ok) return;
-      const data = await res.json();
-      const assets = Array.isArray(data.assets) ? data.assets : [];
-      const dmg = assets.find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".dmg"));
-      const exe = assets.find((a) => typeof a.name === "string" && /\.(exe|msi|msix)$/i.test(a.name));
-      if (macLink && dmg?.browser_download_url) {
-        macLink.href = dmg.browser_download_url;
-        macLink.setAttribute("download", dmg.name);
-      }
-      if (winLink && exe?.browser_download_url) {
-        winLink.href = exe.browser_download_url;
-        winLink.removeAttribute("target");
-        winLink.removeAttribute("rel");
-        winLink.setAttribute("download", exe.name);
-      }
-    } catch (_) {}
+    }
   })();
 
   // Page 03 Interactive Interface Switcher
