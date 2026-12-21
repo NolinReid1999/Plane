@@ -5,7 +5,7 @@
   <p>专为桌面原生打造的超低内存全能视觉工作台：极速看图 · 快速标注 · 全能截录 · 专业精修 · 基础视频编辑 · 高级 PDF · 自由拼图</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-V1.1-0A6CFF?style=flat-square" alt="Version V1.1" />
+    <img src="https://img.shields.io/badge/version-V1.2-0A6CFF?style=flat-square" alt="Version V1.2" />
     <img src="https://img.shields.io/badge/macOS-26.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 26.0+" />
     <img src="https://img.shields.io/badge/Windows%2011-Coming%20Soon-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 11 Coming Soon" />
     <img src="https://img.shields.io/badge/Swift-Native%20SwiftUI%20%2F%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
