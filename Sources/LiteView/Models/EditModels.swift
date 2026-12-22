@@ -191,6 +191,7 @@ struct PhotoEntry: Identifiable, Equatable {
     let url: URL?
     let phAssetLocalIdentifier: String?
     let mediaKind: MediaKind
+    let isLivePhoto: Bool
     let durationSeconds: Double?
     let isMetadataLoaded: Bool
     let title: String
@@ -212,6 +213,7 @@ struct PhotoEntry: Identifiable, Equatable {
         url: URL?,
         phAssetLocalIdentifier: String?,
         mediaKind: MediaKind = .image,
+        isLivePhoto: Bool = false,
         durationSeconds: Double? = nil,
         isMetadataLoaded: Bool = true,
         title: String,
@@ -232,6 +234,7 @@ struct PhotoEntry: Identifiable, Equatable {
         self.url = url
         self.phAssetLocalIdentifier = phAssetLocalIdentifier
         self.mediaKind = mediaKind
+        self.isLivePhoto = isLivePhoto
         self.durationSeconds = durationSeconds
         self.isMetadataLoaded = isMetadataLoaded
         self.title = title
@@ -275,6 +278,7 @@ struct PhotoEntry: Identifiable, Equatable {
             url: url,
             phAssetLocalIdentifier: phAssetLocalIdentifier,
             mediaKind: mediaKind,
+            isLivePhoto: isLivePhoto,
             durationSeconds: durationSeconds,
             isMetadataLoaded: isMetadataLoaded,
             title: newTitle,
@@ -299,6 +303,7 @@ struct PhotoEntry: Identifiable, Equatable {
             url: newURL.standardizedFileURL,
             phAssetLocalIdentifier: phAssetLocalIdentifier,
             mediaKind: mediaKind,
+            isLivePhoto: isLivePhoto,
             durationSeconds: durationSeconds,
             isMetadataLoaded: isMetadataLoaded,
             title: newURL.lastPathComponent,

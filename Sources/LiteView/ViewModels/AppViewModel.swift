@@ -95,6 +95,12 @@ final class AppViewModel: ObservableObject {
     private var ocrAnalysisTask: Task<Void, Never>?
     private var preAutoEnhanceAdjustments: ColorAdjustments? = nil
 
+    // Apple 原生实况照片 (PHLivePhoto) 播放状态（仅在查看系统「照片」图库实况照片时按需加载，切走/后台即释）
+    @Published var currentLivePhoto: PHLivePhoto? = nil
+    @Published var isPlayingLivePhoto: Bool = false
+    private var livePhotoRequestID: PHImageRequestID?
+    private var livePhotoTargetEntryID: String?
+
     // 缩放控制（与 macOS「照片」App 左上角缩放控件对齐）
     @Published var zoomScale: CGFloat = 1.0
     @Published var fitRequestScale: CGFloat = 1.0
@@ -183,6 +189,7 @@ final class AppViewModel: ObservableObject {
                     savedEditStatesByEntryID[cur.id] = editState
                 }
                 videoPlayer.stopAndRelease()
+                clearLivePhoto()
                 isInfoExpanded = false
                 sourceCIImage = nil
                 renderedBaseCGImage = nil
@@ -1116,6 +1123,7 @@ final class AppViewModel: ObservableObject {
             savedEditStatesByEntryID[prev.id] = editState.isClean ? nil : editState
         }
         clearLiveTextOCR()
+        clearLivePhoto()
         colorPanelBridge?.detach()
         specEstimateTask?.cancel()
         specEstimateRevision &+= 1
@@ -1177,6 +1185,7 @@ final class AppViewModel: ObservableObject {
         specEstimateTask?.cancel()
         specEstimateTask = nil
         clearLiveTextOCR()
+        clearLivePhoto()
         colorPanelBridge?.detach()
         videoPlayer.stopAndRelease()
         videoEditorState?.cleanup()
@@ -1744,6 +1753,7 @@ final class AppViewModel: ObservableObject {
         videoEditorState?.cleanup()
         videoEditorState = nil
         clearLiveTextOCR()
+        clearLivePhoto()
         colorPanelBridge?.detach()
         specEstimateTask?.cancel()
         specEstimateRevision &+= 1
@@ -1935,6 +1945,7 @@ final class AppViewModel: ObservableObject {
         }
 
         videoPlayer.stopAndRelease()
+        clearLivePhoto()
 
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             let ci = ImageCacheService.shared.loadCIImage(for: entry)
@@ -1960,6 +1971,7 @@ final class AppViewModel: ObservableObject {
                 self.sourceCIImage = ci
                 self.recomputePreview()
                 self.renderedEntryID = entry.id
+                self.loadLivePhotoIfNeeded(for: entry)
                 if self.loadingEntryID == entry.id {
                     self.loadingEntryID = nil
                 }
@@ -4151,6 +4163,36 @@ final class AppViewModel: ObservableObject {
         liveTextAnalysis = nil
         ocrExtractedText = ""
         ocrNormalizedTextBoxes = []
+    }
+
+    func clearLivePhoto() {
+        if let reqID = livePhotoRequestID {
+            ImageCacheService.shared.cancelLivePhotoRequest(reqID)
+            livePhotoRequestID = nil
+        }
+        livePhotoTargetEntryID = nil
+        if isPlayingLivePhoto { isPlayingLivePhoto = false }
+        if currentLivePhoto != nil { currentLivePhoto = nil }
+    }
+
+    func loadLivePhotoIfNeeded(for entry: PhotoEntry) {
+        clearLivePhoto()
+        guard entry.isLivePhoto,
+              !isGridMode,
+              !isAnnotationMode,
+              !isAdvancedEditMode,
+              !isPDFStudioMode,
+              !isCollageMode else {
+            return
+        }
+        livePhotoTargetEntryID = entry.id
+        livePhotoRequestID = ImageCacheService.shared.loadLivePhoto(for: entry) { [weak self] livePhoto in
+            Task { @MainActor [weak self] in
+                guard let self, self.livePhotoTargetEntryID == entry.id, self.currentEntry?.id == entry.id else { return }
+                self.livePhotoRequestID = nil
+                self.currentLivePhoto = livePhoto
+            }
+        }
     }
 
     func toggleLiveTextOCR() {

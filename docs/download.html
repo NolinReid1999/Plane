@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Plane — 定界 · 正在获取最新安装包</title>
+  <link rel="icon" type="image/png" href="./assets/app-icon.png" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f2f1ee;
+      --card: #faf9f7;
+      --ink: #101014;
+      --muted: rgba(16, 16, 20, 0.64);
+      --line: rgba(16, 16, 20, 0.16);
+      --accent: #2d81ff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111215;
+        --card: #17191e;
+        --ink: #ecebe7;
+        --muted: rgba(236, 235, 231, 0.66);
+        --line: rgba(236, 235, 231, 0.14);
+        --accent: #4c96ff;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+      padding: 24px;
+    }
+    .box {
+      width: 100%;
+      max-width: 460px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 28px 26px;
+      text-align: center;
+    }
+    .icon { width: 56px; height: 56px; margin: 0 auto 14px; display: block; }
+    h1 { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+    p { font-size: 13.5px; color: var(--muted); line-height: 1.6; }
+    .file {
+      margin-top: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--ink);
+      word-break: break-all;
+    }
+    .actions {
+      margin-top: 20px;
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 9px 16px;
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      border: 1px solid var(--line);
+      color: var(--ink);
+    }
+    a.btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+  <main class="box">
+    <img class="icon" src="./assets/app-icon.png" alt="Plane" />
+    <h1 id="title">正在获取最新安装包…</h1>
+    <p id="status">正在从 GitHub Releases 自动解析最新安装包地址，即将开始下载。</p>
+    <div class="file" id="filename"></div>
+    <div class="actions">
+      <a id="manualLink" class="btn primary" href="https://github.com/NolinReid1999/Plane/releases/latest">打开 GitHub Releases</a>
+      <a class="btn" href="https://pan.quark.cn/s/e6efd7ca4ce6" target="_blank" rel="noopener noreferrer">夸克网盘备用下载</a>
+      <a class="btn" href="./">返回官网</a>
+    </div>
+  </main>
+  <script>
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const raw = (params.get("platform") || params.get("os") || "").toLowerCase();
+      const isWin = raw === "win" || raw === "windows" || raw === "exe";
+      const isMac = raw === "mac" || raw === "macos" || raw === "dmg";
+      const platform = isWin ? "win" : (isMac ? "mac" : (/Windows/i.test(navigator.userAgent) ? "win" : "mac"));
+
+      const titleEl = document.getElementById("title");
+      const statusEl = document.getElementById("status");
+      const fileEl = document.getElementById("filename");
+      const manualLink = document.getElementById("manualLink");
+      const FALLBACK = "https://github.com/NolinReid1999/Plane/releases/latest";
+
+      titleEl.textContent = platform === "win" ? "正在获取 Windows 预览版…" : "正在获取 macOS 安装包…";
+
+      function pickBestAsset(assets, extRegex, preferredRegex) {
+        const matched = assets.filter((a) => typeof a?.name === "string" && a.browser_download_url && extRegex.test(a.name));
+        if (!matched.length) return null;
+        return matched.find((a) => preferredRegex.test(a.name)) || matched[0];
+      }
+
+      function findAsset(releaseList) {
+        for (const rel of releaseList) {
+          const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+          const found = platform === "win"
+            ? (pickBestAsset(assets, /\.exe$/i, /setup|installer|x64|win64/i) || pickBestAsset(assets, /\.(msi|msix|msixbundle)$/i, /x64|win64/i))
+            : (pickBestAsset(assets, /\.dmg$/i, /arm64|silicon|apple|universal/i) || pickBestAsset(assets, /\.pkg$/i, /arm64|silicon|apple|universal/i));
+          if (found) return found;
+        }
+        return null;
+      }
+
+      try {
+        const res = await fetch("https://api.github.com/repos/NolinReid1999/Plane/releases?per_page=20", {
+          headers: { Accept: "application/vnd.github+json" }
+        });
+        if (!res.ok) throw new Error("API status " + res.status);
+        const releases = await res.json();
+        const published = Array.isArray(releases) ? releases.filter((r) => r && !r.draft) : [];
+        const asset = findAsset(published.filter((r) => !r.prerelease)) || findAsset(published.filter((r) => r.prerelease));
+
+        if (asset?.browser_download_url) {
+          titleEl.textContent = "已开始下载 Plane";
+          statusEl.textContent = "如果浏览器未自动开始下载，请点击下方按钮手动下载。";
+          fileEl.textContent = asset.name;
+          manualLink.href = asset.browser_download_url;
+          manualLink.textContent = "立即下载 " + asset.name;
+          window.location.replace(asset.browser_download_url);
+          return;
+        }
+      } catch (_) {}
+
+      titleEl.textContent = "请前往 GitHub Releases 下载";
+      statusEl.textContent = "当前无法自动解析直链，正在跳转至最新版本发布页…";
+      window.location.replace(FALLBACK);
+    })();
+  </script>
+</body>
+</html>

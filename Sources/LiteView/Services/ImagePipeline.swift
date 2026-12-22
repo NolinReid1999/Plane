@@ -699,6 +699,7 @@ final class ImageCacheService {
             url: nil,
             phAssetLocalIdentifier: asset.localIdentifier,
             mediaKind: asset.mediaType == .video ? .video : .image,
+            isLivePhoto: asset.mediaType == .image && asset.mediaSubtypes.contains(.photoLive),
             durationSeconds: asset.duration,
             isMetadataLoaded: true,
             title: rawFilename,
@@ -849,6 +850,169 @@ final class ImageCacheService {
         ctx.restoreGState()
 
         return ctx.makeImage()
+    }
+
+    // MARK: - Apple 原生实况照片（PHLivePhoto）加载与取消
+
+    @discardableResult
+    func loadLivePhoto(
+        for entry: PhotoEntry,
+        targetSize: CGSize = CGSize(width: 1920, height: 1920),
+        completion: @escaping @Sendable (PHLivePhoto?) -> Void
+    ) -> PHImageRequestID? {
+        guard entry.isLivePhoto, let localID = entry.phAssetLocalIdentifier else {
+            DispatchQueue.main.async { completion(nil) }
+            return nil
+        }
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
+        guard let asset = assets.firstObject else {
+            DispatchQueue.main.async { completion(nil) }
+            return nil
+        }
+        let opts = PHLivePhotoRequestOptions()
+        opts.deliveryMode = .highQualityFormat
+        opts.isNetworkAccessAllowed = true
+        return PHImageManager.default().requestLivePhoto(
+            for: asset,
+            targetSize: targetSize,
+            contentMode: .aspectFit,
+            options: opts
+        ) { livePhoto, info in
+            let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+            if isDegraded && livePhoto == nil { return }
+            DispatchQueue.main.async {
+                completion(livePhoto)
+            }
+        }
+    }
+
+    func cancelLivePhotoRequest(_ requestID: PHImageRequestID) {
+        PHImageManager.default().cancelImageRequest(requestID)
+    }
+
+    // MARK: - 原生拖拽导出（本地文件 / 系统「照片」图库 / 内存图像均支持直接拖到桌面、访达或其他 App）
+
+    func exportEntryData(for entry: PhotoEntry, fallbackCGImage: CGImage? = nil) -> (data: Data, fileName: String, utType: UTType)? {
+        if let url = entry.url, let data = try? Data(contentsOf: url) {
+            let ext = url.pathExtension
+            let ut = UTType(filenameExtension: ext) ?? .jpeg
+            return (data, url.lastPathComponent, ut)
+        }
+        if let localID = entry.phAssetLocalIdentifier {
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
+            if let asset = assets.firstObject {
+                let opts = PHImageRequestOptions()
+                opts.isSynchronous = true
+                opts.isNetworkAccessAllowed = true
+                opts.deliveryMode = .highQualityFormat
+                var outData: Data?
+                var outUTI: String?
+                PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, dataUTI, _, _ in
+                    outData = data
+                    outUTI = dataUTI
+                }
+                if let outData {
+                    let ut = outUTI.flatMap { UTType($0) } ?? .jpeg
+                    let preferredExt = ut.preferredFilenameExtension ?? "jpg"
+                    let baseTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fileName: String
+                    if baseTitle.isEmpty {
+                        fileName = "Photo.\(preferredExt)"
+                    } else if (baseTitle as NSString).pathExtension.isEmpty {
+                        fileName = "\(baseTitle).\(preferredExt)"
+                    } else {
+                        fileName = baseTitle
+                    }
+                    return (outData, fileName, ut)
+                }
+            }
+        }
+        if let cg = fallbackCGImage {
+            let mutable = NSMutableData()
+            if let dest = CGImageDestinationCreateWithData(mutable, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, cg, nil)
+                if CGImageDestinationFinalize(dest) {
+                    let clean = entry.title.isEmpty ? "Plane_Image" : (entry.title as NSString).deletingPathExtension
+                    return (mutable as Data, "\(clean).png", .png)
+                }
+            }
+        }
+        return nil
+    }
+
+    func makeDragItemProvider(for entry: PhotoEntry, fallbackCGImage: CGImage? = nil) -> NSItemProvider {
+        if let url = entry.url, FileManager.default.fileExists(atPath: url.path) {
+            let provider = NSItemProvider(object: url as NSURL)
+            provider.suggestedName = url.deletingPathExtension().lastPathComponent
+            return provider
+        }
+        let provider = NSItemProvider()
+        let ext = (entry.title as NSString).pathExtension
+        let targetType = UTType(filenameExtension: ext) ?? (entry.mediaKind == .video ? .mpeg4Movie : .jpeg)
+        provider.suggestedName = (entry.title as NSString).deletingPathExtension
+        provider.registerFileRepresentation(forTypeIdentifier: targetType.identifier, fileOptions: [], visibility: .all) { completion in
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let exported = ImageCacheService.shared.exportEntryData(for: entry, fallbackCGImage: fallbackCGImage) {
+                    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("PlaneDragExports", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+                    let dst = tmpDir.appendingPathComponent("\(UUID().uuidString.prefix(6))_\(exported.fileName)")
+                    do {
+                        try exported.data.write(to: dst, options: .atomic)
+                        completion(dst, false, nil)
+                        return
+                    } catch {
+                        completion(nil, false, error)
+                        return
+                    }
+                }
+                completion(nil, false, nil)
+            }
+            return nil
+        }
+        return provider
+    }
+}
+
+/// 用于单图画布将系统「照片」图库资源或内存图片直接拖出到桌面/访达/第三方 App 的原生 FilePromise 代理
+final class PlanePhotoFilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
+    private let entry: PhotoEntry
+    private let fallbackCGImage: CGImage?
+    private let resolvedFileName: String
+    private let workQueue = OperationQueue()
+
+    init(entry: PhotoEntry, fallbackCGImage: CGImage?) {
+        self.entry = entry
+        self.fallbackCGImage = fallbackCGImage
+        let ext = (entry.title as NSString).pathExtension
+        if !entry.title.isEmpty && !ext.isEmpty {
+            self.resolvedFileName = entry.title
+        } else {
+            let base = entry.title.isEmpty ? "Plane_Photo" : entry.title
+            self.resolvedFileName = "\(base).jpg"
+        }
+        super.init()
+        workQueue.maxConcurrentOperationCount = 1
+    }
+
+    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+        resolvedFileName
+    }
+
+    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
+        if let exported = ImageCacheService.shared.exportEntryData(for: entry, fallbackCGImage: fallbackCGImage) {
+            do {
+                try exported.data.write(to: url, options: .atomic)
+                completionHandler(nil)
+            } catch {
+                completionHandler(error)
+            }
+        } else {
+            completionHandler(NSError(domain: "com.nolin.Plane.drag", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法导出该图片"]))
+        }
+    }
+
+    func operationQueue(for filePromiseProvider: NSFilePromiseProvider) -> OperationQueue {
+        workQueue
     }
 }
 

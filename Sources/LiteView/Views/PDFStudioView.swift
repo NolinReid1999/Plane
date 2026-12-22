@@ -1409,26 +1409,15 @@ private struct PDFPageThumbnailCard: View {
 
                 if isHovering {
                     HStack(spacing: 3) {
-                        Button(action: onDuplicate) {
-                            Image(systemName: "plus.square.on.square")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 20, height: 20)
-                                .background(Circle().fill(Color.black.opacity(0.62)))
+                        if pageNumber > 1 {
+                            thumbHoverActionButton(symbol: "arrow.up", help: "上移一页", action: onMoveUp)
                         }
-                        .buttonStyle(.plain)
-                        .help("复制此页")
-
+                        if pageNumber < totalPages {
+                            thumbHoverActionButton(symbol: "arrow.down", help: "下移一页", action: onMoveDown)
+                        }
+                        thumbHoverActionButton(symbol: "plus.square.on.square", help: "复制此页", action: onDuplicate)
                         if totalPages > 1 {
-                            Button(action: onDelete) {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 20, height: 20)
-                                    .background(Circle().fill(Color.red.opacity(0.82)))
-                            }
-                            .buttonStyle(.plain)
-                            .help("删除此页")
+                            thumbHoverActionButton(symbol: "trash", help: "删除此页", isDestructive: true, action: onDelete)
                         }
                     }
                     .padding(4)
@@ -1464,6 +1453,30 @@ private struct PDFPageThumbnailCard: View {
                 Button("删除此页", role: .destructive, action: onDelete)
             }
         }
+    }
+
+    private func thumbHoverActionButton(
+        symbol: String,
+        help: String,
+        isDestructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isDestructive ? Color(nsColor: .systemRed) : Color.white)
+                .frame(width: 20, height: 20)
+                .background(
+                    Circle()
+                        .fill(Color.black.opacity(0.64))
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 

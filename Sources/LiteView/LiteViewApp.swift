@@ -181,22 +181,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// 标记非窗口拖动区域（所有滑块、工具栏胶囊、侧边栏、编辑面板均挂载此标记）
 /// hitTest 返回 nil，绝不抢占点击事件；由 MainWindowInteractionGuard 在 NSWindow.sendEvent 之前做精确坐标判定
 final class WindowDragExclusionMarkerNSView: NSView {
+    var respectTopTitlebar: Bool = false
     override var mouseDownCanMoveWindow: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 struct WindowDragExclusionBackground: NSViewRepresentable {
+    var respectTopTitlebar: Bool = false
+
     func makeNSView(context: Context) -> WindowDragExclusionMarkerNSView {
-        WindowDragExclusionMarkerNSView(frame: .zero)
+        let v = WindowDragExclusionMarkerNSView(frame: .zero)
+        v.respectTopTitlebar = respectTopTitlebar
+        return v
     }
 
-    func updateNSView(_ nsView: WindowDragExclusionMarkerNSView, context: Context) {}
+    func updateNSView(_ nsView: WindowDragExclusionMarkerNSView, context: Context) {
+        nsView.respectTopTitlebar = respectTopTitlebar
+    }
 }
 
 extension View {
     /// 声明该区域属于交互控件，禁止触发窗口拖动（包括顶部 0~28pt 系统标题栏热区）
-    func blocksWindowDrag() -> some View {
-        background(WindowDragExclusionBackground())
+    /// 当 `respectTopTitlebar == true` 时（例如滚动网格卡片或主内容区控件），该标记绝不会拦截顶部 56pt 标题栏的窗口拖动。
+    func blocksWindowDrag(respectTopTitlebar: Bool = false) -> some View {
+        background(WindowDragExclusionBackground(respectTopTitlebar: respectTopTitlebar))
     }
 }
 
@@ -211,9 +219,12 @@ extension View {
 ///    完整触发 macOS 原生拖到屏幕左边缘（左半边窗口吸附）、右边缘（右半边窗口吸附）、顶部边缘（全窗口填充吸附）、四角吸附及 Option+拖拽快速吸附预览。
 @MainActor
 final class MainWindowInteractionGuard {
+    static let externalDragDidEndNotification = Notification.Name("PlaneExternalDragDidEnd")
+
     private weak var window: NSWindow?
     private var localMonitor: Any?
     private var isMovableByBgObservation: NSKeyValueObservation?
+    private var resetObservers: [NSObjectProtocol] = []
 
     private var isBlockingCurrentPress: Bool = false
     private var hasPendingWindowDrag: Bool = false
@@ -229,12 +240,14 @@ final class MainWindowInteractionGuard {
             window.isMovable = true
         }
         installKVO(on: window)
+        installResetObservers(on: window)
         installMonitor()
     }
 
     deinit {
         if let m = localMonitor { NSEvent.removeMonitor(m) }
         isMovableByBgObservation?.invalidate()
+        for obs in resetObservers { NotificationCenter.default.removeObserver(obs) }
     }
 
     func detach() {
@@ -244,7 +257,33 @@ final class MainWindowInteractionGuard {
         }
         isMovableByBgObservation?.invalidate()
         isMovableByBgObservation = nil
+        for obs in resetObservers { NotificationCenter.default.removeObserver(obs) }
+        resetObservers.removeAll()
         resetDragState()
+    }
+
+    private func installResetObservers(on win: NSWindow) {
+        let nc = NotificationCenter.default
+        let names: [(Notification.Name, Any?)] = [
+            (Self.externalDragDidEndNotification, nil),
+            (NSWindow.didResignKeyNotification, win),
+            (NSWindow.didBecomeKeyNotification, win),
+            (NSApplication.didResignActiveNotification, nil),
+            (NSApplication.didBecomeActiveNotification, nil)
+        ]
+        for (name, obj) in names {
+            let token = nc.addObserver(forName: name, object: obj, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let w = self.window else { return }
+                    self.resetDragState()
+                    if !w.isMovable {
+                        w.isMovable = true
+                    }
+                    self.syncMovableStateForMouseLocation(in: w)
+                }
+            }
+            resetObservers.append(token)
+        }
     }
 
     private func installKVO(on win: NSWindow) {
@@ -280,6 +319,9 @@ final class MainWindowInteractionGuard {
         if win.isMovableByWindowBackground {
             win.isMovableByWindowBackground = false
         }
+        if (NSEvent.pressedMouseButtons & 0x1) == 0 {
+            isBlockingCurrentPress = false
+        }
         if isBlockingCurrentPress {
             if win.isMovable { win.isMovable = false }
             return
@@ -305,7 +347,7 @@ final class MainWindowInteractionGuard {
             return false
         }
 
-        if event.type == .leftMouseUp || (NSEvent.pressedMouseButtons & 0x1) == 0 {
+        if event.type == .leftMouseUp {
             resetDragState()
             syncMovableStateForMouseLocation(in: win)
             return false
@@ -383,6 +425,26 @@ final class MainWindowInteractionGuard {
         }
     }
 
+    private func isInsideScrollDocumentOrLivePhoto(_ view: NSView) -> Bool {
+        var cur: NSView? = view
+        while let v = cur {
+            if v is NSClipView { return true }
+            let cls = NSStringFromClass(type(of: v))
+            if cls.contains("PHLivePhoto") || cls.contains("BadgeHiddenLivePhoto") { return true }
+            cur = v.superview
+        }
+        return false
+    }
+
+    /// 计算视图在 `contentView` 中的真实可见裁剪区域：
+    /// macOS 14+ 中 `NSView.clipsToBounds` 默认为 `false`，直接读取 `v.visibleRect` 会返回整个窗口尺寸（如 1020×652），
+    /// 必须先与 `v.bounds` 求交集，既能准确裁剪掉已收起/滚出屏外的视图，又能严格限定在控件自身尺寸内。
+    private func clippedRectInContent(_ v: NSView, contentView: NSView) -> NSRect {
+        let clipped = v.bounds.intersection(v.visibleRect)
+        guard !clipped.isEmpty, clipped.width > 0.5, clipped.height > 0.5 else { return .null }
+        return v.convert(clipped, to: contentView)
+    }
+
     /// 判定光标是否正处于顶部 56pt 内的交互控件（红绿灯、缩放滑块、工具胶囊等）之上
     private func isPointOverTopBarInteractiveControl(in win: NSWindow, winPt: NSPoint) -> Bool {
         guard winPt.x >= 0, winPt.x <= win.frame.width,
@@ -394,13 +456,26 @@ final class MainWindowInteractionGuard {
         var stack: [NSView] = [contentView]
         while let v = stack.popLast() {
             guard !v.isHidden && v.alphaValue > 0.01 else { continue }
+            let cls = NSStringFromClass(type(of: v))
+            if cls.contains("PHLivePhoto") || cls.contains("BadgeHiddenLivePhoto") {
+                continue
+            }
+            if let marker = v as? WindowDragExclusionMarkerNSView, marker.respectTopTitlebar {
+                continue
+            }
             if v is WindowDragExclusionMarkerNSView
                 || v is ZoomSliderTrackNSView
                 || v is NativeInlineSliderNSView
                 || v is NSSlider
                 || v is NSControl
             {
-                let rect = v.convert(v.bounds, to: contentView).insetBy(dx: -5, dy: -5)
+                // 滚动区下方被顶栏盖住的卡片（如网格缩略图）绝不可拦截顶部 56pt 标题栏拖窗
+                if isInsideScrollDocumentOrLivePhoto(v) {
+                    continue
+                }
+                let rawRect = clippedRectInContent(v, contentView: contentView)
+                guard !rawRect.isNull else { continue }
+                let rect = rawRect.insetBy(dx: -2, dy: -2)
                 if rect.contains(ptInContent) {
                     return true
                 }
@@ -430,11 +505,19 @@ final class MainWindowInteractionGuard {
         }
 
         let ptInContent = contentView.convert(winPt, from: nil)
+        let isInTopTitlebarBand = winPt.y >= win.frame.height - 56
 
-        // 1. 优先扫描全部显式禁止拖窗标记层、原生自绘滑块及交互控件（向四周外扩 5pt 容错）
+        // 1. 优先扫描全部显式禁止拖窗标记层、原生自绘滑块及交互控件（外扩 2pt 容错）
         var stack: [NSView] = [contentView]
         while let v = stack.popLast() {
             guard !v.isHidden && v.alphaValue > 0.01 else { continue }
+            let cls = NSStringFromClass(type(of: v))
+            if cls.contains("PHLivePhoto") || cls.contains("BadgeHiddenLivePhoto") {
+                continue
+            }
+            if isInTopTitlebarBand, let marker = v as? WindowDragExclusionMarkerNSView, marker.respectTopTitlebar {
+                continue
+            }
             if v is WindowDragExclusionMarkerNSView
                 || v is ZoomSliderTrackNSView
                 || v is NativeInlineSliderNSView
@@ -444,7 +527,12 @@ final class MainWindowInteractionGuard {
                 || v is NSTextField
                 || v is NSControl
             {
-                let rect = v.convert(v.bounds, to: contentView).insetBy(dx: -5, dy: -5)
+                if isInTopTitlebarBand && isInsideScrollDocumentOrLivePhoto(v) {
+                    continue
+                }
+                let rawRect = clippedRectInContent(v, contentView: contentView)
+                guard !rawRect.isNull else { continue }
+                let rect = rawRect.insetBy(dx: -2, dy: -2)
                 if rect.contains(ptInContent) {
                     return true
                 }
@@ -452,8 +540,8 @@ final class MainWindowInteractionGuard {
             stack.append(contentsOf: v.subviews)
         }
 
-        // 2. 顶部 50pt 栏内未命中任何胶囊/滑块/按钮/边栏的纯空白隙：始终允许拖拽移动主窗口
-        if winPt.y >= win.frame.height - 50 {
+        // 2. 顶部 56pt 栏内未命中任何胶囊/滑块/按钮/边栏的纯空白隙：始终允许拖拽移动主窗口
+        if isInTopTitlebarBand {
             return false
         }
 
@@ -463,7 +551,7 @@ final class MainWindowInteractionGuard {
             var cursor: NSView? = hit
             while let cur = cursor {
                 if let canvas = cur as? CanvasNSView {
-                    return !canvas.mouseDownCanMoveWindow
+                    return canvas.shouldBlockWindowDrag(atWindowPoint: winPt)
                 }
                 if cur is PlayerSurfaceNSView || cur is NSControl || cur is NSTextView || cur is NSScroller {
                     return true

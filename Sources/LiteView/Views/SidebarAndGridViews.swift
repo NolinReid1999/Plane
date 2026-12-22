@@ -803,6 +803,7 @@ struct PhotoGridView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(height: 38)
                     .layoutPriority(1)
+                    .blocksWindowDrag()
                     .glassEffect(.regular.interactive(), in: .capsule)
                 }
 
@@ -837,6 +838,7 @@ struct PhotoGridView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(height: 38)
                 .layoutPriority(1)
+                .blocksWindowDrag()
                 .glassEffect(.regular.interactive(), in: .capsule)
 
                 // 3. [按月分类] / 形状 / 排序 / 拼图 / 多选 纯图标按钮组合在同一液态玻璃胶囊内
@@ -961,7 +963,7 @@ struct PhotoGridView: View {
                     .buttonStyle(.plain)
                     .help(vm.isCollageSelectionMode ? "取消拼图选择" : "拼图（多选图片后点击右侧完成进入拼图模式）")
 
-                    // 3.4 多选按钮（纯图标，采用标注工具同款高亮）
+                    // 3.4 多选按钮（普通态为多选图标；进入拼图 / 高级 PDF 选择态后切换为红色叉号按钮表示取消，最右侧绿色完成按钮照旧）
                     Button {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             if vm.isCollageSelectionMode || vm.isPDFSelectionMode {
@@ -981,19 +983,25 @@ struct PhotoGridView: View {
                     } label: {
                         let specialModeActive = vm.isCollageSelectionMode || vm.isPDFSelectionMode
                         let regularMultiActive = vm.isMultiSelectMode && !specialModeActive
-                        Image(systemName: vm.isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle")
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle((regularMultiActive || specialModeActive) ? Color.accentColor : Color.primary)
+                        Image(systemName: specialModeActive ? "xmark" : (vm.isMultiSelectMode ? "checkmark.circle.fill" : "checkmark.circle"))
+                            .font(.system(size: specialModeActive ? 13.5 : 14.5, weight: specialModeActive ? .bold : .medium))
+                            .foregroundStyle(specialModeActive ? Color.red : (regularMultiActive ? Color.accentColor : Color.primary))
                             .frame(width: 32, height: 30)
                             .background(
                                 Circle()
-                                    .fill(regularMultiActive ? Color.accentColor.opacity(0.16) : Color.clear)
+                                    .fill(specialModeActive ? Color.red.opacity(0.14) : (regularMultiActive ? Color.accentColor.opacity(0.16) : Color.clear))
                                     .frame(width: 30, height: 30)
                             )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(vm.isMultiSelectMode ? "退出多选（已选 \(vm.selectedEntryIDs.count) 项）" : "多选图片")
+                    .help(
+                        vm.isPDFSelectionMode
+                            ? "取消高级 PDF 选择"
+                            : (vm.isCollageSelectionMode
+                                ? "取消拼图选择"
+                                : (vm.isMultiSelectMode ? "退出多选（已选 \(vm.selectedEntryIDs.count) 项）" : "多选图片"))
+                    )
                 }
                 .padding(.horizontal, 5)
                 .fixedSize(horizontal: true, vertical: false)
@@ -1291,6 +1299,16 @@ private struct GridPhotoCell: View {
                         .padding(7)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if entry.isLivePhoto {
+                    Image(systemName: "livephoto")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .background(Circle().fill(Color.black.opacity(0.54)))
+                        .padding(6)
+                }
+            }
             .overlay(alignment: .bottomLeading) {
                 if entry.mediaKind == .video {
                     HStack(spacing: 3) {
@@ -1312,6 +1330,10 @@ private struct GridPhotoCell: View {
         }
         .frame(width: slot.width, height: slot.height, alignment: .center)
         .contentShape(Rectangle())
+        .blocksWindowDrag(respectTopTitlebar: true)
+        .onDrag {
+            ImageCacheService.shared.makeDragItemProvider(for: entry)
+        }
         .onHover { hovering in
             isHovering = hovering
         }

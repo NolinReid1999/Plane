@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import VisionKit
 
 enum ImageCanvasContextAction: Int {
@@ -32,6 +33,7 @@ enum ImageCanvasContextAction: Int {
 
 struct InteractiveCanvasView: NSViewRepresentable {
     let entryID: String?
+    var currentEntry: PhotoEntry? = nil
     let baseCGImage: CGImage?
     let scrollBehavior: CanvasScrollBehavior
     let defaultOpenZoomMode: ImageOpenZoomMode
@@ -134,6 +136,7 @@ struct InteractiveCanvasView: NSViewRepresentable {
         if isUserDraggingZoomSlider && !wasDraggingZoom {
             nsView.invalidatePendingZoomSyncs()
         }
+        nsView.currentEntry = currentEntry
         nsView.baseCGImage = baseCGImage
         nsView.scrollBehavior = scrollBehavior
         nsView.defaultOpenZoomMode = defaultOpenZoomMode
@@ -304,6 +307,7 @@ final class CanvasNSView: NSView {
         }
     }
 
+    var currentEntry: PhotoEntry?
     var scrollBehavior: CanvasScrollBehavior = .zoom
     var defaultOpenZoomMode: ImageOpenZoomMode = .fitToWindow
     var actualSizeBasis: ActualSizeScaleBasis = .physicalPixel
@@ -613,12 +617,28 @@ final class CanvasNSView: NSView {
     private var rotateDragStartAngle: Double = 0
     private var rotateDragStartDegrees: Double = 0
     private var hasPushedRotateUndo: Bool = false
+    private var pendingExternalPhotoDragEvent: NSEvent?
+    private var pendingExternalPhotoDragStart: CGPoint?
+    private var activeFilePromiseDelegate: PlanePhotoFilePromiseDelegate?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool {
         if isAnnotationMode || isEditingSession || activeSamplerMode != nil { return false }
         return !isFilledByDoubleClick && zoomScale <= fittedScale * 1.01
+    }
+
+    /// 与系统「照片」App 一致：点击图片主体区域时禁止拖窗，允许将照片直接拖出到桌面/访达/其他 App；点击图片外空白区域及顶部标题栏仍可拖动主窗口
+    func shouldBlockWindowDrag(atWindowPoint winPt: NSPoint) -> Bool {
+        if isAnnotationMode || isEditingSession || activeSamplerMode != nil { return true }
+        if isFilledByDoubleClick || zoomScale > fittedScale * 1.01 { return true }
+        let local = convert(winPt, from: nil)
+        if local.y < 56 { return false }
+        let drawRect = imageDisplayRect()
+        if baseCGImage != nil && drawRect.contains(local) {
+            return true
+        }
+        return false
     }
 
     override func viewDidMoveToWindow() {
@@ -823,7 +843,7 @@ final class CanvasNSView: NSView {
                 }
             }
             if isPointNearShapeBorder(local, item: item, box: box) ||
-                ((item.isImageOverlay || item.isStepNumber || (isAdvancedEditMode && isSelected && item.isResizableRotatableShape)) &&
+                ((item.isImageOverlay || item.isStepNumber || (isSelected && item.isResizableRotatableShape)) &&
                  isPointInsideUnrotatedBox(local, item: item, box: box)) {
                 return .openHand
             }
@@ -1432,9 +1452,9 @@ final class CanvasNSView: NSView {
 
                 if let pts = lineEndpointsInView(for: item, in: drawRect) {
                     drawLineEndpointHandles(in: ctx, pts: pts, hoveredHandle: (hoveredAnnotationID == item.id || isSelected) ? hoveredEndpointHandle : nil)
-                } else if isAdvancedEditMode && isSelected && item.isResizableRotatableShape {
+                } else if isSelected && item.isResizableRotatableShape {
                     drawShapeResizeHandles(in: ctx, box: box, degrees: rotDeg)
-                } else if !isAdvancedEditMode && item.isImageOverlay {
+                } else if item.isImageOverlay {
                     drawImageResizeHandles(in: ctx, box: box)
                 }
 
@@ -1444,10 +1464,10 @@ final class CanvasNSView: NSView {
             }
         }
 
-        // 裁剪或高级编辑图形拖动旋转时显示实时角度气泡
+        // 裁剪或标注图形拖动旋转时显示实时角度气泡
         if isAnnotationMode, activeTool == .crop, isDraggingFreeRotate {
             drawRotationAnglePill(in: ctx, drawRect: drawRect, degrees: freeRotationDegrees)
-        } else if isAnnotationMode, isAdvancedEditMode,
+        } else if isAnnotationMode,
                   let edit = activeShapeEdit,
                   edit.action.isRotate,
                   let liveItem = annotations.first(where: { $0.id == edit.itemID }) {
@@ -1468,7 +1488,6 @@ final class CanvasNSView: NSView {
             }
             return nil
         case .arrow(let s, let e), .doubleArrow(let s, let e), .line(let s, let e):
-            guard isAdvancedEditMode else { return nil }
             return (toView(s), nil, toView(e))
         default:
             return nil
@@ -1594,8 +1613,7 @@ final class CanvasNSView: NSView {
 
     private func hitTestShapeAction(at local: CGPoint, for item: AnnotationItem, in drawRect: CGRect, isSelected: Bool) -> ShapeEditAction? {
         let box = AnnotationRenderer.annotationViewBox(for: item, in: drawRect)
-        if isAdvancedEditMode {
-            guard isSelected, item.isResizableRotatableShape else { return nil }
+        if isSelected && item.isResizableRotatableShape {
             let center = CGPoint(x: box.midX, y: box.midY)
             // 1. 优先命中 8 个缩放手柄圆点
             for (handle, pt) in shapeHandlePoints(for: box, degrees: item.rotationDegrees, handles: ShapeResizeHandle.allCases) {
@@ -1670,7 +1688,7 @@ final class CanvasNSView: NSView {
     private func isPointInsideShapeOrBorder(_ pt: CGPoint, item: AnnotationItem, box: CGRect) -> Bool {
         if isPointNearShapeBorder(pt, item: item, box: box) { return true }
         let isSelected = (item.id == selectedAnnotationID)
-        if isSelected && isAdvancedEditMode && item.isResizableRotatableShape {
+        if isSelected && item.isResizableRotatableShape {
             let deg = item.rotationDegrees
             let uPt = abs(deg) > 0.001 ? unrotatedPoint(pt, around: CGPoint(x: box.midX, y: box.midY), degrees: deg) : pt
             return box.insetBy(dx: -30, dy: -30).contains(uPt)
@@ -1940,7 +1958,7 @@ final class CanvasNSView: NSView {
                 return
             }
             if isPointNearShapeBorder(local, item: item, box: box) ||
-                ((item.isImageOverlay || item.isStepNumber || (isAdvancedEditMode && isSelected && item.isResizableRotatableShape)) &&
+                ((item.isImageOverlay || item.isStepNumber || (isSelected && item.isResizableRotatableShape)) &&
                  isPointInsideUnrotatedBox(local, item: item, box: box)) {
                 if isHoveringDeleteBadge || hoveredEndpointHandle != nil || hoveredShapeHandle != nil || isHoveringShapeRotateZone {
                     isHoveringDeleteBadge = false
@@ -2104,6 +2122,8 @@ final class CanvasNSView: NSView {
 
         if !isAnnotationMode {
             liveTextOverlayView?.resetSelection()
+            pendingExternalPhotoDragEvent = nil
+            pendingExternalPhotoDragStart = nil
             if event.clickCount == 2 {
                 let defaultScale = computeDefaultOpenScale(for: imagePixelSize)
                 let hasAdjustedZoom = isFilledByDoubleClick
@@ -2119,6 +2139,16 @@ final class CanvasNSView: NSView {
             } else if isAdvancedEditMode {
                 isDraggingImagePan = true
                 desiredCursor(at: local).set()
+            } else if !isEditingSession,
+                      !isFilledByDoubleClick,
+                      zoomScale <= fittedScale * 1.01,
+                      baseCGImage != nil,
+                      local.y >= 56 {
+                let drawRect = imageDisplayRect()
+                if drawRect.contains(local) && !isHoveringOCRTextArea(local, drawRect: drawRect, padding: 6) {
+                    pendingExternalPhotoDragEvent = event
+                    pendingExternalPhotoDragStart = local
+                }
             }
             return
         }
@@ -2194,8 +2224,8 @@ final class CanvasNSView: NSView {
                     return
                 }
 
-                // 点击边界框限（或插入图片/序号内部，或高级编辑模式下已选中图形的内部）进行选中并拖动
-                let insideMovableBody = (item.isImageOverlay || item.isStepNumber || (isAdvancedEditMode && isSelected && item.isResizableRotatableShape))
+                // 点击边界框限（或插入图片/序号内部，或已选中图形的内部）进行选中并拖动
+                let insideMovableBody = (item.isImageOverlay || item.isStepNumber || (isSelected && item.isResizableRotatableShape))
                     && isPointInsideUnrotatedBox(local, item: item, box: box)
                 if (isPointNearShapeBorder(local, item: item, box: box) || insideMovableBody),
                    let norm = normalizedPoint(fromView: local) {
@@ -2508,6 +2538,18 @@ final class CanvasNSView: NSView {
         let local = convert(event.locationInWindow, from: nil)
 
         if !isAnnotationMode {
+            if let downEvent = pendingExternalPhotoDragEvent,
+               let startPt = pendingExternalPhotoDragStart,
+               !isAdvancedEditMode,
+               !isFilledByDoubleClick,
+               zoomScale <= fittedScale * 1.01 {
+                if hypot(local.x - startPt.x, local.y - startPt.y) >= 5.0 {
+                    pendingExternalPhotoDragEvent = nil
+                    pendingExternalPhotoDragStart = nil
+                    beginExternalPhotoDragSession(with: downEvent, atViewPoint: startPt)
+                }
+                return
+            }
             guard isAdvancedEditMode || isFilledByDoubleClick || zoomScale > fittedScale * 1.01 else {
                 super.mouseDragged(with: event)
                 return
@@ -2918,6 +2960,8 @@ final class CanvasNSView: NSView {
     override func mouseUp(with event: NSEvent) {
         let shouldCommitCollage = (activeCollageDrag?.pushedUndo == true) || (activeCollageResize?.pushedUndo == true)
         let wasEditingCollage = isActivelyEditingCollageItem
+        pendingExternalPhotoDragEvent = nil
+        pendingExternalPhotoDragStart = nil
         isDraggingImagePan = false
         activeCollageDrag = nil
         activeCollageResize = nil
@@ -3489,5 +3533,89 @@ extension CanvasNSView: ImageAnalysisOverlayViewDelegate {
             return menu
         }
         return buildImageContextMenu()
+    }
+}
+
+// MARK: - 原生拖拽单张照片到桌面 / 访达 / 第三方 App（与系统「照片」App 一致）
+
+extension CanvasNSView: NSDraggingSource {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        activeFilePromiseDelegate = nil
+        window?.isMovable = true
+        NotificationCenter.default.post(name: MainWindowInteractionGuard.externalDragDidEndNotification, object: nil)
+    }
+
+    private func beginExternalPhotoDragSession(with downEvent: NSEvent, atViewPoint localPt: CGPoint) {
+        guard let cg = baseCGImage else { return }
+
+        let writer: NSPasteboardWriting
+        if let entry = currentEntry,
+           let url = entry.url,
+           FileManager.default.fileExists(atPath: url.path) {
+            writer = url as NSURL
+            activeFilePromiseDelegate = nil
+        } else if let entry = currentEntry {
+            let ext = (entry.title as NSString).pathExtension
+            let utType = UTType(filenameExtension: ext) ?? .jpeg
+            let delegate = PlanePhotoFilePromiseDelegate(entry: entry, fallbackCGImage: cg)
+            activeFilePromiseDelegate = delegate
+            writer = NSFilePromiseProvider(fileType: utType.identifier, delegate: delegate)
+        } else {
+            let fallbackEntry = PhotoEntry(
+                id: "drag_fallback",
+                url: nil,
+                phAssetLocalIdentifier: nil,
+                title: "Plane_Image.png",
+                dateString: "",
+                captureDate: Date(),
+                fileSizeBytes: 0,
+                formatBadge: "PNG",
+                dimensionsString: "",
+                fileSizeString: "",
+                cameraModelString: "",
+                lensAndExposureString: "",
+                colorSpaceString: "",
+                locationOrPathString: "",
+                aspectRatio: CGFloat(cg.width) / max(1, CGFloat(cg.height)),
+                demoPalette: nil
+            )
+            let delegate = PlanePhotoFilePromiseDelegate(entry: fallbackEntry, fallbackCGImage: cg)
+            activeFilePromiseDelegate = delegate
+            writer = NSFilePromiseProvider(fileType: UTType.png.identifier, delegate: delegate)
+        }
+
+        let dragItem = NSDraggingItem(pasteboardWriter: writer)
+        let maxPreviewSide: CGFloat = 180
+        let imgW = max(1, CGFloat(cg.width))
+        let imgH = max(1, CGFloat(cg.height))
+        let scale = min(maxPreviewSide / imgW, maxPreviewSide / imgH)
+        let previewSize = NSSize(width: max(48, (imgW * scale).rounded()), height: max(48, (imgH * scale).rounded()))
+        let previewImage = makeDragPreviewNSImage(from: cg, size: previewSize)
+        let dragFrame = NSRect(
+            x: localPt.x - previewSize.width * 0.5,
+            y: localPt.y - previewSize.height * 0.5,
+            width: previewSize.width,
+            height: previewSize.height
+        )
+        dragItem.setDraggingFrame(dragFrame, contents: previewImage)
+        beginDraggingSession(with: [dragItem], event: downEvent, source: self)
+    }
+
+    private func makeDragPreviewNSImage(from cg: CGImage, size: NSSize) -> NSImage {
+        let img = NSImage(size: size)
+        img.lockFocus()
+        let rect = NSRect(origin: .zero, size: size)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
+        path.addClip()
+        NSImage(cgImage: cg, size: size).draw(in: rect, from: .zero, operation: .sourceOver, fraction: 0.94)
+        NSColor.white.withAlphaComponent(0.35).setStroke()
+        path.lineWidth = 1.2
+        path.stroke()
+        img.unlockFocus()
+        return img
     }
 }

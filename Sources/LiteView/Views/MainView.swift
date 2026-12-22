@@ -1,4 +1,5 @@
 import AppKit
+import PhotosUI
 import SwiftUI
 
 // MARK: - 1. 窗口整体背景材质视图（严格遵循 Apple HIG 规范：窗口背景始终为系统纯色，按钮与浮窗施加液态玻璃）
@@ -323,6 +324,7 @@ struct MainView: View {
                 if vm.isVideoEditMode, let editorState = vm.videoEditorState {
                     LiteVideoEditorView(state: editorState, isStageExpanded: $vm.isVideoEditorStageExpanded)
                         .id(ObjectIdentifier(editorState))
+                        .blocksWindowDrag(respectTopTitlebar: true)
                         .padding(.top, vm.isVideoEditorStageExpanded ? 0 : annotationHeaderHeight)
                         .padding(.trailing, vm.isVideoEditorStageExpanded ? 0 : advancedEditTrailingInset)
                         .padding(.bottom, vm.isVideoEditorStageExpanded ? 0 : bottomEdgeMargin)
@@ -355,6 +357,7 @@ struct MainView: View {
                 ZStack {
                     InteractiveCanvasView(
                         entryID: vm.renderedEntryID,
+                        currentEntry: vm.currentEntry,
                         baseCGImage: vm.displayedCanvasCGImage,
                         scrollBehavior: vm.canvasScrollBehavior,
                         defaultOpenZoomMode: vm.imageOpenZoomMode,
@@ -437,6 +440,35 @@ struct MainView: View {
 
                     if vm.isCanvasAnnotationInteractive {
                         InlineAnnotationTextEditor(vm: vm, imageDisplayRect: imageDisplayRectInView)
+                    }
+
+                    // 系统「照片」图库实况照片原生播放与 Apple Photos 风格「实况」徽标（悬停或点击即可流畅播放动态与声音）
+                    if !vm.isGridMode,
+                       !vm.isAnnotationMode,
+                       !vm.isAdvancedEditMode,
+                       !vm.isVideoEditMode,
+                       !vm.isLiveTextOCREnabled,
+                       vm.currentEntry?.isLivePhoto == true {
+                        if let livePhoto = vm.currentLivePhoto,
+                           vm.isPlayingLivePhoto,
+                           imageDisplayRectInView.width > 10,
+                           imageDisplayRectInView.height > 10 {
+                            NativeLivePhotoOverlayView(
+                                livePhoto: livePhoto,
+                                isPlaying: $vm.isPlayingLivePhoto
+                            )
+                            .frame(width: imageDisplayRectInView.width, height: imageDisplayRectInView.height)
+                            .position(x: imageDisplayRectInView.midX, y: imageDisplayRectInView.midY)
+                            .allowsHitTesting(false)
+                        }
+
+                        if imageDisplayRectInView.width > 60, imageDisplayRectInView.height > 60 {
+                            livePhotoBadgePill
+                                .position(
+                                    x: imageDisplayRectInView.minX + 46,
+                                    y: max(68, imageDisplayRectInView.minY + 24)
+                                )
+                        }
                     }
                 }
                 .padding(.top, (vm.isAnnotationMode || vm.isAdvancedEditMode) ? annotationHeaderHeight : 0)
@@ -614,6 +646,7 @@ struct MainView: View {
             HStack(alignment: .top, spacing: 8) {
                 if vm.isVideoEditMode && !vm.isGridMode, let editorState = vm.videoEditorState {
                     VideoEditorTopLeftToolbar(vm: vm, state: editorState)
+                        .blocksWindowDrag()
                         .padding(.leading, vm.isSidebarVisible ? 0 : 70)
                         .zIndex(20)
                         .transition(.opacity)
@@ -1523,6 +1556,136 @@ struct MainView: View {
         }
         .buttonStyle(.plain)
         .help(helpText)
+    }
+
+    private var livePhotoBadgePill: some View {
+        let isReady = vm.currentLivePhoto != nil
+        return Button {
+            guard isReady else { return }
+            vm.isPlayingLivePhoto.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: vm.isPlayingLivePhoto ? "livephoto.play" : "livephoto")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("实况")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(vm.isPlayingLivePhoto ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .blocksWindowDrag()
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .opacity(isReady ? 1.0 : 0.65)
+        .onHover { hovering in
+            guard isReady else { return }
+            if hovering {
+                if !vm.isPlayingLivePhoto {
+                    vm.isPlayingLivePhoto = true
+                }
+            } else if vm.isPlayingLivePhoto {
+                vm.isPlayingLivePhoto = false
+            }
+        }
+        .help(isReady ? "悬停或点击播放实况照片" : "正在加载实况照片…")
+    }
+}
+
+/// 隐藏系统 PHLivePhotoView 自带的左下角重复实况徽标，且完全穿透命中测试，绝不拦截窗口顶部拖拽与画布事件
+private final class BadgeHiddenLivePhotoView: PHLivePhotoView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private func hideSystemBadge() {
+        if let badge = livePhotoBadgeView {
+            badge.isHidden = true
+            badge.alphaValue = 0
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        hideSystemBadge()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        hideSystemBadge()
+    }
+}
+
+/// 系统「照片」图库实况照片原生播放视图（封装 PhotosUI PHLivePhotoView）
+private struct NativeLivePhotoOverlayView: NSViewRepresentable {
+    let livePhoto: PHLivePhoto
+    @Binding var isPlaying: Bool
+
+    func makeNSView(context: Context) -> PHLivePhotoView {
+        let view = BadgeHiddenLivePhotoView(frame: .zero)
+        view.contentMode = .aspectFit
+        view.isMuted = false
+        view.delegate = context.coordinator
+        view.livePhotoBadgeView?.isHidden = true
+        view.livePhotoBadgeView?.alphaValue = 0
+        view.livePhoto = livePhoto
+        if isPlaying {
+            context.coordinator.hasStartedPlayback = true
+            view.startPlayback(with: .full)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: PHLivePhotoView, context: Context) {
+        context.coordinator.parent = self
+        nsView.livePhotoBadgeView?.isHidden = true
+        nsView.livePhotoBadgeView?.alphaValue = 0
+        if nsView.livePhoto !== livePhoto {
+            nsView.livePhoto = livePhoto
+            context.coordinator.hasStartedPlayback = false
+        }
+        if isPlaying {
+            if !context.coordinator.hasStartedPlayback {
+                context.coordinator.hasStartedPlayback = true
+                nsView.startPlayback(with: .full)
+            }
+        } else if context.coordinator.hasStartedPlayback {
+            context.coordinator.hasStartedPlayback = false
+            nsView.stopPlayback()
+        }
+    }
+
+    static func dismantleNSView(_ nsView: PHLivePhotoView, coordinator: Coordinator) {
+        nsView.stopPlayback()
+        nsView.delegate = nil
+        nsView.livePhoto = nil
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    final class Coordinator: NSObject, PHLivePhotoViewDelegate {
+        var parent: NativeLivePhotoOverlayView
+        var hasStartedPlayback: Bool = false
+
+        init(parent: NativeLivePhotoOverlayView) {
+            self.parent = parent
+        }
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView, willBeginPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            livePhotoView.livePhotoBadgeView?.isHidden = true
+            livePhotoView.livePhotoBadgeView?.alphaValue = 0
+        }
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            hasStartedPlayback = false
+            DispatchQueue.main.async {
+                if self.parent.isPlaying {
+                    self.parent.isPlaying = false
+                }
+            }
+        }
     }
 }
 

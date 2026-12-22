@@ -5,9 +5,9 @@
   <p>专为桌面原生打造的超低内存全能视觉工作台：极速看图 · 快速标注 · 全能截录 · 专业精修 · 基础视频编辑 · 高级 PDF · 自由拼图</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-V1.2-0A6CFF?style=flat-square" alt="Version V1.2" />
+    <img src="https://img.shields.io/badge/version-V1.3-0A6CFF?style=flat-square" alt="Version V1.3" />
     <img src="https://img.shields.io/badge/macOS-26.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 26.0+" />
-    <img src="https://img.shields.io/badge/Windows%2011-Coming%20Soon-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 11 Coming Soon" />
+    <img src="https://img.shields.io/badge/Windows%2011-V1.3%20Preview-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 11 V1.3 Preview" />
     <img src="https://img.shields.io/badge/Swift-Native%20SwiftUI%20%2F%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
     <img src="https://img.shields.io/badge/Dependencies-0%20Third--Party-10B981?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/Privacy-100%25%20Offline-4F46E5?style=flat-square" alt="100% Offline" />
@@ -32,7 +32,7 @@
 ## 为什么选择 Plane？
 
 - **超低内存占用，关窗即释**：零第三方框架依赖，静默常驻菜单栏仅约 **`18 MB`**；开机后台静默自启不弹主窗口，关闭主窗口即刻卸载原图、渲染管线与播放器缓存，全局快捷键毫秒级唤起。
-- **纯血双端原生路线**：macOS 版完全基于 SwiftUI、AppKit、Metal、CoreImage、Vision、AVFoundation 与 ScreenCaptureKit 零套壳构建，深度拥抱 macOS 26+ Liquid Glass 液态玻璃质感与独立多窗口并行；**Windows 11 原生版（WinUI 3 / Win2D / WGC）也即将上线**。
+- **纯血双端原生路线**：macOS 版完全基于 SwiftUI、AppKit、Metal、CoreImage、Vision、AVFoundation 与 ScreenCaptureKit 零套壳构建，深度拥抱 macOS 26+ Liquid Glass 液态玻璃质感、系统「照片」实况照片原生播放与独立多窗口并行；**Windows 11 原生版（WinUI 3 / Win2D / WGC）预览版现已上线**（Microsoft Store 商店版审核中）。
 - **一界覆盖桌面视觉全链路**：看图浏览、20 种矢量标注、全能截屏与 4K/GIF 录屏、桌面钉图、11 大模块暗房精修与 AI 抠图、多轨运镜视频剪辑、多页高级 PDF 排版打印与自由拼图融于一体。
 - **100% 本地离线，隐私零上传**：无账号体系、无遥测追踪，AI 抠图、实况文本 OCR、PDF 排版与视频渲染全部在本机完成。
 
@@ -115,12 +115,29 @@
 
 | 平台 | 状态 | 下载渠道 |
 |---|---|---|
-| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.2` | [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
-| **Windows 11**（WinUI 3 / Win2D 原生） | 🚧 即将上线 | Microsoft Store（待补） · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
+| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.3` | [直接下载（.dmg）](https://nolinreid1999.github.io/Plane/download.html?platform=mac) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
+| **Windows 11**（WinUI 3 / Win2D 原生） | 🧪 已上线 `V1.3 预览版`（Microsoft Store 审核中） | [直接下载（.exe 预览版）](https://nolinreid1999.github.io/Plane/download.html?platform=win) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) · Microsoft Store（审核中） |
+
+> 提示：「直接下载」链接会自动解析 GitHub Releases 中最新的 macOS `.dmg` 与 Windows `.exe` 安装包，无需关心文件名或版本号变更。
 
 ---
 
 ## 更新日志
+
+### V1.3（2026-12-22）
+- **macOS & Windows 双端上线**：
+  - **macOS 正式版**更新至 `V1.3`。
+  - **Windows 11 原生版（WinUI 3 / Win2D / WGC）`V1.3 预览版` 现已上线**，欢迎体验与反馈（Microsoft Store 微软商店版仍在审核中，目前可通过直接下载、GitHub Releases 或夸克网盘获取）。
+- **系统「照片」实况照片（Live Photo）原生支持**：
+  - 浏览系统「照片」图库时自动识别实况照片并在网格卡片左上角显示实况徽标；单图预览支持 Apple 原生 `PHLivePhoto` 动态画面与声音播放。
+- **单图原生拖拽导出 & 窗口拖动修复**：
+  - 看图与网格界面支持像系统「照片」App 一样直接将单张图片拖出到桌面、访达或其他应用，不再误拖整个主窗口。
+  - 彻底修复 macOS 26 下因视图裁剪区域计算导致的顶栏与空白区无法拖动窗口的问题，并补齐网格顶栏与视频编辑区的拖窗隔离。
+- **快速标注、高级 PDF 与网格交互升级**：
+  - **快速标注调节能力对齐高级编辑**：在快速标注模式下可直接拖拽图形缩放/旋转手柄与箭头/线条端点进行微调。
+  - **高级 PDF 页面排序**：左侧页面缩略图悬停新增统一样式的「上移 / 下移 / 复制 / 删除」四按钮（首页隐藏上移、末页隐藏下移）。
+  - **网格多选取消按钮优化**：进入高级 PDF / 拼图选择模式后，右侧取消按钮切换为醒目的红色 `×` 图标，最右侧绿色完成按钮保持不变。
+- **双端直接下载自动解析**：官网与仓库主页的 macOS / Windows 直接下载均自动匹配最新 Releases 内的 `.dmg` 与 `.exe`，不受手动上传包名与版本号变化影响。
 
 ### V1.2（2026-12-21）
 - **后台常驻内存深度优化（降幅 47%–64%）**：
@@ -141,7 +158,7 @@
 
 ### 系统要求
 - **macOS**：macOS 26.0 或更高版本（推荐 Apple Silicon），Swift 5 / Xcode 26+（零第三方依赖）
-- **Windows**：Windows 11 原生版（WinUI 3 / Win2D）即将上线
+- **Windows**：Windows 11 原生版（WinUI 3 / Win2D）`V1.3 预览版` 已上线，Microsoft Store 商店版审核中
 
 ### 快速命令
 
@@ -149,8 +166,8 @@
 # 1. 构建并签名 Release 版 Plane.app（输出到 dist/Plane.app）
 ./scripts/build_app.sh
 
-# 2. 打包正式版 DMG 安装包（例：输出到 ~/Desktop/Plane-1.2.dmg）
-./scripts/build_dmg.sh 1.2 ~/Desktop
+# 2. 打包正式版 DMG 安装包（例：输出到 ~/Desktop/Plane-1.3.dmg）
+./scripts/build_dmg.sh 1.3 ~/Desktop
 
 # 3. 更换主图标原图后重新生成 AppIcon.icns 与菜单栏灰度模板图标
 swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resources
@@ -164,7 +181,7 @@ swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resource
 ├── LiteView.xcodeproj/           # Xcode 工程
 ├── Sources/LiteView/             # 原生 Swift / SwiftUI / AppKit 核心源码
 ├── Resources/
-│   ├── Info.plist                # 版本号（1.2）、权限声明与支持文件类型
+│   ├── Info.plist                # 版本号（1.3）、权限声明与支持文件类型
 │   ├── AppIcon.icns              # macOS HIG 图标包
 │   ├── MenuBarIconTemplate.png   # 菜单栏单色模板图标
 │   └── IconSource/               # 1024×1024 图标母图

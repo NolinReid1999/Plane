@@ -76,7 +76,7 @@
 
     const RELEASES_API = "https://api.github.com/repos/NolinReid1999/Plane/releases?per_page=20";
     const FALLBACK_PAGE = "https://github.com/NolinReid1999/Plane/releases/latest";
-    const CACHE_KEY = "plane-direct-dl-cache-v1";
+    const CACHE_KEY = "plane-direct-dl-cache-v2";
     const CACHE_TTL_MS = 5 * 60 * 1000;
 
     function pickBestAsset(assets, extRegex, preferredRegex) {
@@ -113,8 +113,28 @@
 
     function writeCache(payload) {
       try {
+        if (!payload?.mac?.url || !payload?.win?.url) return;
         sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ...payload, ts: Date.now() }));
       } catch (_) {}
+    }
+
+    function scanReleasesForAssets(releaseList, state) {
+      for (const rel of releaseList) {
+        const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+        if (!state.mac) {
+          const found =
+            pickBestAsset(assets, /\.dmg$/i, /arm64|silicon|apple|universal/i) ||
+            pickBestAsset(assets, /\.pkg$/i, /arm64|silicon|apple|universal/i);
+          if (found) state.mac = { name: found.name, url: found.browser_download_url };
+        }
+        if (!state.win) {
+          const found =
+            pickBestAsset(assets, /\.exe$/i, /setup|installer|x64|win64/i) ||
+            pickBestAsset(assets, /\.(msi|msix|msixbundle)$/i, /x64|win64/i);
+          if (found) state.win = { name: found.name, url: found.browser_download_url };
+        }
+        if (state.mac && state.win) break;
+      }
     }
 
     let isResolved = false;
@@ -136,51 +156,44 @@
         const releases = await res.json();
         if (!Array.isArray(releases)) return null;
 
-        // Only scan published formal releases (newest first)
-        const formalReleases = releases.filter((r) => r && !r.draft && !r.prerelease);
-        let macAsset = null;
-        let winAsset = null;
-
-        for (const rel of formalReleases) {
-          const assets = Array.isArray(rel.assets) ? rel.assets : [];
-          if (!macAsset) {
-            const found = pickBestAsset(assets, /\.dmg$/i, /arm64|silicon|apple|universal/i);
-            if (found) macAsset = { name: found.name, url: found.browser_download_url };
-          }
-          if (!winAsset) {
-            const found =
-              pickBestAsset(assets, /\.exe$/i, /x64|win64|setup|installer/i) ||
-              pickBestAsset(assets, /\.(msi|msix)$/i, /x64|win64/i);
-            if (found) winAsset = { name: found.name, url: found.browser_download_url };
-          }
-          if (macAsset && winAsset) break;
+        // Prioritize published formal releases (newest first), then fall back to non-draft prereleases
+        const published = releases.filter((r) => r && !r.draft);
+        const formalReleases = published.filter((r) => !r.prerelease);
+        const prereleases = published.filter((r) => r.prerelease);
+        const state = { mac: null, win: null };
+        scanReleasesForAssets(formalReleases, state);
+        if (!state.mac || !state.win) {
+          scanReleasesForAssets(prereleases, state);
         }
 
-        const result = { mac: macAsset, win: winAsset };
-        applyResolvedAsset(macLink, macAsset);
-        applyResolvedAsset(winLink, winAsset);
-        writeCache(result);
+        applyResolvedAsset(macLink, state.mac);
+        applyResolvedAsset(winLink, state.win);
+        writeCache(state);
         isResolved = true;
-        return result;
+        return state;
       } catch (_) {
         isResolved = true;
         return null;
       }
     })();
 
-    // Ensure clicking macOS direct download waits for asset resolution if clicked immediately after page load
-    if (macLink) {
-      macLink.addEventListener("click", async (e) => {
-        if (macLink.dataset.resolvedUrl) return;
+    // Ensure clicking either macOS or Windows direct download waits for dynamic resolution even right after page load
+    function bindDirectDownloadClick(link) {
+      if (!link) return;
+      link.addEventListener("click", async (e) => {
+        if (link.dataset.resolvedUrl) return;
         e.preventDefault();
         if (!isResolved) await resolvePromise;
-        if (macLink.dataset.resolvedUrl) {
-          window.location.assign(macLink.dataset.resolvedUrl);
+        if (link.dataset.resolvedUrl) {
+          window.location.assign(link.dataset.resolvedUrl);
         } else {
           window.open(FALLBACK_PAGE, "_blank", "noopener,noreferrer");
         }
       });
     }
+
+    bindDirectDownloadClick(macLink);
+    bindDirectDownloadClick(winLink);
   })();
 
   // Page 03 Interactive Interface Switcher
