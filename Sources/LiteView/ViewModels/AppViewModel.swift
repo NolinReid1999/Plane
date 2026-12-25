@@ -76,7 +76,10 @@ final class AppViewModel: ObservableObject {
     private var backgroundRestorableFolderURL: URL? = nil
     private var backgroundRestorableSubfolderURL: URL? = nil
     private var backgroundRestorableEntryURL: URL? = nil
+    private var backgroundRestorableEntryID: String? = nil
     private var backgroundRestorableIndex: Int = 0
+    private var captureHistoryObserverToken: NSObjectProtocol?
+    private var videoExportTask: Task<Void, Never>?
     private var backgroundWasGridMode: Bool = false
     private var hasReleasedEntriesForBackground: Bool = false
 
@@ -184,8 +187,9 @@ final class AppViewModel: ObservableObject {
     @Published var isSidebarVisible: Bool = false
     @Published var isGridMode: Bool = false {
         didSet {
+            guard isGridMode != oldValue else { return }
             if isGridMode {
-                if let cur = currentEntry, !editState.isClean {
+                if !isCollageMode, let cur = currentEntry, !editState.isClean {
                     savedEditStatesByEntryID[cur.id] = editState
                 }
                 videoPlayer.stopAndRelease()
@@ -198,11 +202,13 @@ final class AppViewModel: ObservableObject {
                 originalUnbakedSourceCIImage = nil
                 uneditedCGImageCache = nil
                 uneditedCacheEntryID = nil
-                ImageCacheService.shared.clearFullMemoryCaches()
-                ImagePipelineRenderer.shared.clearCaches()
+                ImageCacheService.shared.clearImageDecodeCacheOnly()
                 LiteViewMemoryReclaimer.reclaimNow()
             } else {
                 isMultiSelectMode = false
+                isCollageSelectionMode = false
+                isPDFSelectionMode = false
+                selectedEntryOrder.removeAll()
                 if !isCollageMode && !isPDFStudioMode && !entries.isEmpty {
                     let safeIdx = min(max(0, currentIndex), entries.count - 1)
                     let target = entries[safeIdx]
@@ -683,6 +689,7 @@ final class AppViewModel: ObservableObject {
         let bakedFormatExtension: String?
         let collageItems: [CollageImageItem]?
         let collageCanvasSize: CGSize?
+        let activeCollageTemplate: CollageLayoutTemplate?
     }
 
     // 撤销 / 前进栈与按图片 ID 暂存的编辑状态
@@ -949,7 +956,7 @@ final class AppViewModel: ObservableObject {
             selectImage(at: 0, deferPreload: true)
         }
 
-        NotificationCenter.default.addObserver(forName: Notification.Name("LiteViewCaptureHistorySourcesChanged"), object: nil, queue: .main) { [weak self] _ in
+        captureHistoryObserverToken = NotificationCenter.default.addObserver(forName: Notification.Name("LiteViewCaptureHistorySourcesChanged"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isMainWindowVisible else { return }
                 self.refreshCaptureHistorySubfolders()
@@ -958,6 +965,13 @@ final class AppViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    deinit {
+        if let token = captureHistoryObserverToken {
+            NotificationCenter.default.removeObserver(token)
+        }
+        videoExportTask?.cancel()
     }
 
     // MARK: - Added Folders & Locations
@@ -1138,7 +1152,10 @@ final class AppViewModel: ObservableObject {
         isPenEraserActive = false
         isInfoExpanded = false
         selectedEntryIDs.removeAll()
+        selectedEntryOrder.removeAll()
         isMultiSelectMode = false
+        isCollageSelectionMode = false
+        isPDFSelectionMode = false
 
         if isVideoEditMode || videoEditorState != nil {
             videoEditorState?.cleanup()
@@ -1170,13 +1187,17 @@ final class AppViewModel: ObservableObject {
     }
 
     /// 关闭主界面后彻底释放大图、渲染管道、视频编辑器、缩略图与缓存等重型内存，使常驻后台保持极低内存占用
-    func releaseHeavyMemoryForBackground() {
+    func releaseHeavyMemoryForBackground(isLastVisibleWindow: Bool = true) {
         isMainWindowVisible = false
+        photosLibraryRequestID &+= 1
+        videoExportTask?.cancel()
+        videoExportTask = nil
         if !entries.isEmpty || !hasReleasedEntriesForBackground {
             backgroundRestorableSelection = sidebarSelection
             backgroundRestorableFolderURL = currentFolderURL
             backgroundRestorableSubfolderURL = selectedCaptureHistorySubfolderURL
             backgroundRestorableEntryURL = currentEntry?.url
+            backgroundRestorableEntryID = currentEntry?.id
             backgroundRestorableIndex = currentIndex
             backgroundWasGridMode = isGridMode
         }
@@ -1228,13 +1249,20 @@ final class AppViewModel: ObservableObject {
         cachedDisplayedGridEntries.removeAll()
         selectedEntryIDs.removeAll()
         selectedEntryOrder.removeAll()
+        isMultiSelectMode = false
+        isCollageSelectionMode = false
+        isPDFSelectionMode = false
         gridScrollOffsets.removeAll()
         hasReleasedEntriesForBackground = true
-        AppleOfficialIconCache.clear()
-        ImageCacheService.shared.clearFullMemoryCaches()
-        ImagePipelineRenderer.shared.clearCaches()
-        QuickAccessManager.shared.trimMemoryForBackground()
-        LiteViewMemoryReclaimer.scheduleDeepReclaim()
+        if isLastVisibleWindow {
+            AppleOfficialIconCache.clear()
+            ImageCacheService.shared.clearFullMemoryCaches()
+            ImagePipelineRenderer.shared.clearCaches()
+            QuickAccessManager.shared.trimMemoryForBackground()
+            LiteViewMemoryReclaimer.scheduleDeepReclaim()
+        } else {
+            ImageCacheService.shared.clearImageDecodeCacheOnly()
+        }
     }
 
     /// 从后台常驻重新打开主界面时，按需挂载主视图并恢复当前选中媒体
@@ -1248,27 +1276,60 @@ final class AppViewModel: ObservableObject {
             let targetGrid = backgroundWasGridMode
             switch targetSelection {
             case .captureHistory:
-                isGridMode = targetGrid
                 selectedCaptureHistorySubfolderURL = backgroundRestorableSubfolderURL
                 currentFolderURL = backgroundRestorableSubfolderURL
-                loadCaptureHistory(selectInitial: !targetGrid)
+                sidebarSelection = .captureHistory
+                loadCaptureHistory(selectInitial: false)
+                if !targetGrid, !entries.isEmpty {
+                    let matchIdx: Int
+                    if let url = backgroundRestorableEntryURL,
+                       let found = entries.firstIndex(where: { $0.url?.standardizedFileURL == url.standardizedFileURL }) {
+                        matchIdx = found
+                    } else {
+                        matchIdx = min(max(0, backgroundRestorableIndex), entries.count - 1)
+                    }
+                    currentIndex = matchIdx
+                    isGridMode = false
+                    selectImage(at: matchIdx, deferPreload: true, savePreviousEdit: false)
+                } else {
+                    isGridMode = true
+                }
                 return
             case .photosLibrary:
-                openSystemPhotosLibrary()
+                openSystemPhotosLibrary(restoreSingleEntryID: targetGrid ? nil : backgroundRestorableEntryID)
                 return
             case .folder(let folderURL):
                 open(url: backgroundRestorableEntryURL ?? folderURL, preferGridMode: targetGrid)
                 return
-            case .currentFolder, .favorites:
+            case .favorites:
+                if let entryURL = backgroundRestorableEntryURL {
+                    open(url: entryURL, preferGridMode: targetGrid)
+                    sidebarSelection = .favorites
+                } else if let folderURL = backgroundRestorableFolderURL {
+                    open(url: folderURL, preferGridMode: targetGrid)
+                    sidebarSelection = .favorites
+                } else {
+                    entries = ImageCacheService.shared.makeDemoEntries()
+                    sidebarSelection = .favorites
+                    isGridMode = targetGrid
+                    if !targetGrid {
+                        let safeIdx = min(max(0, backgroundRestorableIndex), max(0, entries.count - 1))
+                        currentIndex = safeIdx
+                        selectImage(at: safeIdx, deferPreload: true, savePreviousEdit: false)
+                    }
+                }
+                return
+            case .currentFolder:
                 if let entryURL = backgroundRestorableEntryURL {
                     open(url: entryURL, preferGridMode: targetGrid)
                 } else if let folderURL = backgroundRestorableFolderURL {
                     open(url: folderURL, preferGridMode: targetGrid)
                 } else {
                     entries = ImageCacheService.shared.makeDemoEntries()
+                    let safeIdx = min(max(0, backgroundRestorableIndex), max(0, entries.count - 1))
+                    currentIndex = safeIdx
                     isGridMode = targetGrid
                     if !targetGrid {
-                        let safeIdx = min(max(0, backgroundRestorableIndex), max(0, entries.count - 1))
                         selectImage(at: safeIdx, deferPreload: true, savePreviousEdit: false)
                     }
                 }
@@ -1285,18 +1346,19 @@ final class AppViewModel: ObservableObject {
         }
         guard !hasMedia, !entries.isEmpty else { return }
         let safeIdx = min(max(0, currentIndex), entries.count - 1)
+        if loadingEntryID == entries[safeIdx].id { return }
         selectImage(at: safeIdx, deferPreload: true, savePreviousEdit: false)
     }
 
-    func openSystemPhotosLibrary() {
+    func openSystemPhotosLibrary(restoreSingleEntryID: String? = nil) {
         // 已在照片网格视图且数据就绪时不再重复重置，避免多余闪烁
-        if sidebarSelection == .photosLibrary && isGridMode && !entries.isEmpty {
+        if restoreSingleEntryID == nil && sidebarSelection == .photosLibrary && isGridMode && !entries.isEmpty {
             return
         }
         photosLibraryRequestID &+= 1
         let requestID = photosLibraryRequestID
         ImageCacheService.shared.fetchSystemPhotosLibraryEntries(limit: 5000) { [weak self] status, fetched in
-            guard let self, self.photosLibraryRequestID == requestID else { return }
+            guard let self, self.photosLibraryRequestID == requestID, self.isMainWindowVisible else { return }
             if status != .authorized && status != .limited {
                 self.showToast("请在「系统设置 → 隐私与安全性 → 照片」中允许 Plane 访问")
                 return
@@ -1305,7 +1367,12 @@ final class AppViewModel: ObservableObject {
             self.allPhotosLibraryEntries = fetched
             let sortedAll = self.sortEntriesByActiveOrder(fetched)
             let initialCount = min(sortedAll.count, self.photosInitialBatchSize)
-            let initialBatch = Array(sortedAll.prefix(initialCount))
+            var initialBatch = Array(sortedAll.prefix(initialCount))
+            if let restoreID = restoreSingleEntryID,
+               !initialBatch.contains(where: { $0.id == restoreID }),
+               let target = sortedAll.first(where: { $0.id == restoreID }) {
+                initialBatch.append(target)
+            }
 
             let alreadyShowingPhotos = (self.sidebarSelection == .photosLibrary && self.isGridMode)
             if !alreadyShowingPhotos {
@@ -1316,9 +1383,9 @@ final class AppViewModel: ObservableObject {
             }
             self.photosVisibleBatchCount = initialCount
             self.sidebarSelection = .photosLibrary
-            self.isGridMode = true
             self.entries = initialBatch
             if initialBatch.isEmpty {
+                self.isGridMode = true
                 self.videoPlayer.stopAndRelease()
                 self.sourceCIImage = nil
                 self.renderedBaseCGImage = nil
@@ -1326,8 +1393,15 @@ final class AppViewModel: ObservableObject {
                 self.loadingEntryID = nil
                 self.currentIndex = 0
                 self.gridSelectedEntryID = nil
+            } else if let restoreID = restoreSingleEntryID,
+                      let matchIdx = initialBatch.firstIndex(where: { $0.id == restoreID }) {
+                self.currentIndex = matchIdx
+                self.gridSelectedEntryID = restoreID
+                self.isGridMode = false
+                self.selectImage(at: matchIdx, deferPreload: true, savePreviousEdit: false)
             } else {
                 // 网格模式下仅记录当前索引，不触发重型全尺寸大图解码，实现 0ms 零闪烁丝滑秒切
+                self.isGridMode = true
                 self.currentIndex = 0
                 self.gridSelectedEntryID = initialBatch.first?.id
             }
@@ -1353,9 +1427,13 @@ final class AppViewModel: ObservableObject {
     // MARK: - 截屏历史记录 (Capture History)
 
     func openCaptureHistory(subfolder: URL? = nil) {
+        photosLibraryRequestID &+= 1
         videoPlayer.pause()
         selectedEntryIDs.removeAll()
+        selectedEntryOrder.removeAll()
         isMultiSelectMode = false
+        isCollageSelectionMode = false
+        isPDFSelectionMode = false
         isInfoExpanded = false
         NotificationCenter.default.post(name: Notification.Name("LiteViewCancelTitleEdit"), object: nil)
         resetSessionBeforeReplacingCollection()
@@ -1562,12 +1640,16 @@ final class AppViewModel: ObservableObject {
         resetSessionBeforeReplacingCollection()
         let demos = ImageCacheService.shared.makeDemoEntries()
         entries = demos
+        currentIndex = 0
         currentFolderURL = nil
         sidebarSelection = .currentFolder
         pendingGridScrollToBottomKey = nil
         clearGridScrollOffsets(prefix: "folder:demo|")
+        let wasGrid = isGridMode
         isGridMode = false
-        selectImage(at: 0, savePreviousEdit: false)
+        if !wasGrid {
+            selectImage(at: 0, savePreviousEdit: false)
+        }
     }
 
     func openPanel() {
@@ -1586,7 +1668,7 @@ final class AppViewModel: ObservableObject {
             }
         }
 
-        if let window = NSApp.keyWindow ?? NSApp.windows.first {
+        if let window = AppWindowRegistry.shared.window(for: self) ?? NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handleResult)
         } else {
             let res = panel.runModal()
@@ -1604,6 +1686,7 @@ final class AppViewModel: ObservableObject {
                 photosLibraryRequestID &+= 1
                 resetSessionBeforeReplacingCollection()
                 entries = validURLs.map { ImageCacheService.shared.makeFastStubEntry(for: $0) }
+                currentIndex = 0
                 let folder = validURLs.first?.deletingLastPathComponent()
                 currentFolderURL = folder
                 if let folder, isURLInCaptureHistory(folder) {
@@ -1613,8 +1696,11 @@ final class AppViewModel: ObservableObject {
                     sidebarSelection = .currentFolder
                 }
                 pendingGridScrollToBottomKey = nil
+                let wasGrid = isGridMode
                 isGridMode = false
-                selectImage(at: 0, savePreviousEdit: false)
+                if !wasGrid {
+                    selectImage(at: 0, savePreviousEdit: false)
+                }
                 scheduleBatchMetadataHydration(prioritizingIndex: 0)
                 return
             }
@@ -1683,15 +1769,15 @@ final class AppViewModel: ObservableObject {
             return
         }
 
+        let matchIdx = scanned.firstIndex(where: { $0.url?.standardizedFileURL == targetURL }) ?? 0
+        currentIndex = matchIdx
+        gridSelectedEntryID = scanned[matchIdx].id
+        let wasGrid = isGridMode
         if !isDir.boolValue {
             isGridMode = false
         }
 
-        let matchIdx = scanned.firstIndex(where: { $0.url?.standardizedFileURL == targetURL }) ?? 0
-        if isGridMode {
-            currentIndex = matchIdx
-            gridSelectedEntryID = scanned[matchIdx].id
-        } else {
+        if !isGridMode && !wasGrid {
             selectImage(at: matchIdx, savePreviousEdit: false)
         }
         scheduleBatchMetadataHydration(prioritizingIndex: matchIdx)
@@ -1764,7 +1850,6 @@ final class AppViewModel: ObservableObject {
         pendingManualStepNumber = nil
         nextStepNumber = 1
         preAutoEnhanceAdjustments = nil
-        isGridMode = false
         isAnnotationMode = false
         isAdvancedEditMode = false
         isVideoEditMode = false
@@ -1802,6 +1887,7 @@ final class AppViewModel: ObservableObject {
         sourceCIImage = ci
         renderedBaseCGImage = cgImage
         renderedEntryID = entryID
+        isGridMode = false
         if imageOpenZoomMode == .actualSize {
             actualSizeRequestToken += 1
         } else {
@@ -1899,6 +1985,7 @@ final class AppViewModel: ObservableObject {
         }
 
         if entry.mediaKind == .video {
+            clearLivePhoto()
             isAnnotationMode = false
             if isAdvancedEditMode {
                 isAdvancedEditMode = false
@@ -1999,12 +2086,24 @@ final class AppViewModel: ObservableObject {
     func openEntryFromGrid(_ entry: PhotoEntry) {
         gridSelectedEntryID = entry.id
         selectedEntryIDs.removeAll()
+        selectedEntryOrder.removeAll()
         isMultiSelectMode = false
+        isCollageSelectionMode = false
+        isPDFSelectionMode = false
         if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
-            selectImage(at: idx)
+            currentIndex = idx
         }
         withAnimation(.easeOut(duration: 0.14)) {
             isGridMode = false
+        }
+        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+            if entry.mediaKind == .video {
+                if videoPlayer.currentURL?.standardizedFileURL != entry.url?.standardizedFileURL {
+                    selectImage(at: idx, savePreviousEdit: false)
+                }
+            } else if (renderedEntryID != entry.id || renderedBaseCGImage == nil) && loadingEntryID != entry.id {
+                selectImage(at: idx, savePreviousEdit: false)
+            }
         }
     }
 
@@ -2167,6 +2266,7 @@ final class AppViewModel: ObservableObject {
         selectedEntryIDs.removeAll()
         selectedEntryOrder.removeAll()
         clearLiveTextOCR()
+        clearLivePhoto()
 
         let layout = CollageLayoutEngine.applyTemplate(.autoCompact, items: loadedItems, gap: 0)
         collageItems = layout.items
@@ -2228,6 +2328,7 @@ final class AppViewModel: ObservableObject {
     func applyCollageTemplate(_ template: CollageLayoutTemplate) {
         guard isCollageMode, !collageItems.isEmpty else { return }
         pushUndoSnapshot()
+        editState.cropRect = nil
         let layout = CollageLayoutEngine.applyTemplate(template, items: collageItems, gap: 0)
         collageItems = layout.items
         collageCanvasSize = layout.canvasSize
@@ -2281,6 +2382,7 @@ final class AppViewModel: ObservableObject {
         }
 
         pushUndoSnapshot()
+        editState.cropRect = nil
         let next = CollageLayoutEngine.appendItems(appended, to: collageItems, gap: 0)
         collageItems = next.items
         collageCanvasSize = next.canvasSize
@@ -2297,6 +2399,7 @@ final class AppViewModel: ObservableObject {
             return
         }
         pushUndoSnapshot()
+        editState.cropRect = nil
         collageItems.removeAll { $0.id == selID }
         let normalized = CollageLayoutEngine.normalizeBounds(items: collageItems)
         collageItems = normalized.items
@@ -2329,18 +2432,22 @@ final class AppViewModel: ObservableObject {
         collageItems = normalized.items
         collageCanvasSize = normalized.canvasSize
 
-        // 保持已有画布标注相对于原内容视觉对齐（画布尺寸/原点变化时自动映射归一化坐标）
+        // 保持已有画布标注相对于原内容视觉对齐（画布尺寸/原点变化及超大图等比缩放时自动映射归一化坐标）
         if !editState.annotations.isEmpty, oldSize.width > 1, oldSize.height > 1,
            collageCanvasSize.width > 1, collageCanvasSize.height > 1 {
             let newW = collageCanvasSize.width
             let newH = collageCanvasSize.height
+            let rawW = max(1.0, rawUnion.width)
+            let rawH = max(1.0, rawUnion.height)
+            let scaleX = newW / rawW
+            let scaleY = newH / rawH
             let scaleAvg = sqrt((oldSize.width * oldSize.height) / max(1, newW * newH))
             let remap: (CGPoint) -> CGPoint = { pt in
                 let oldPxX = pt.x * oldSize.width
                 let oldPxY = pt.y * oldSize.height
                 return CGPoint(
-                    x: (oldPxX + shiftX) / newW,
-                    y: (oldPxY + shiftY) / newH
+                    x: ((oldPxX + shiftX) * scaleX) / newW,
+                    y: ((oldPxY + shiftY) * scaleY) / newH
                 )
             }
             editState.annotations = editState.annotations.map { $0.transformed(remap, visualScale: scaleAvg) }
@@ -2394,8 +2501,15 @@ final class AppViewModel: ObservableObject {
                     teardownCollageMode(returnToGrid: false)
                     selectImage(at: 0, savePreviousEdit: false)
                 }
-            } else if exitAfter {
-                teardownCollageMode(returnToGrid: wasInGridBeforeCollage)
+            } else {
+                if sidebarSelection == .captureHistory {
+                    captureHistoryRawEntries.insert(newEntry, at: 0)
+                    entries.insert(newEntry, at: 0)
+                    rebuildDisplayedGridEntries()
+                }
+                if exitAfter {
+                    teardownCollageMode(returnToGrid: wasInGridBeforeCollage)
+                }
             }
             showToast("已保存拼图「\(destURL.lastPathComponent)」")
         } catch {
@@ -2464,10 +2578,10 @@ final class AppViewModel: ObservableObject {
         let idsToDelete: Set<String>
         if isMultiSelectMode && !selectedEntryIDs.isEmpty {
             idsToDelete = selectedEntryIDs.intersection(visibleIDs)
-        } else if let current = currentEntry, visibleIDs.contains(current.id) {
-            idsToDelete = [current.id]
         } else if let gridSelID = gridSelectedEntryID, visibleIDs.contains(gridSelID) {
             idsToDelete = [gridSelID]
+        } else if let current = currentEntry, visibleIDs.contains(current.id) {
+            idsToDelete = [current.id]
         } else {
             return
         }
@@ -2478,18 +2592,24 @@ final class AppViewModel: ObservableObject {
     private func trashEntries(withIDs idsToDelete: Set<String>) {
         guard !idsToDelete.isEmpty else { return }
 
-        if let prev = currentEntry, !idsToDelete.contains(prev.id) {
+        if !isCollageMode, let prev = currentEntry, !idsToDelete.contains(prev.id) {
             savedEditStatesByEntryID[prev.id] = editState.isClean ? nil : editState
-        } else if let cur = currentEntry, idsToDelete.contains(cur.id), !editState.isClean {
+        } else if !isCollageMode, let cur = currentEntry, idsToDelete.contains(cur.id), !editState.isClean {
             savedEditStatesByEntryID[cur.id] = editState
         }
 
         var deletedSnapshots: [RecentlyDeletedPhotoItem] = []
-        var trashedCount = 0
+        var successfullyDeletedIDs = Set<String>()
+        var failedCount = 0
         for (idx, entry) in entries.enumerated() where idsToDelete.contains(entry.id) {
             var resultingURL: NSURL?
             if let url = entry.url {
-                try? FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+                do {
+                    try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
+                } catch {
+                    failedCount += 1
+                    continue
+                }
             }
             let item = RecentlyDeletedPhotoItem(
                 entry: entry,
@@ -2501,15 +2621,26 @@ final class AppViewModel: ObservableObject {
                 baselineEditState: sessionBaselineEditStates[entry.id]
             )
             deletedSnapshots.append(item)
+            successfullyDeletedIDs.insert(entry.id)
             savedEditStatesByEntryID.removeValue(forKey: entry.id)
             sessionBaselineEditStates.removeValue(forKey: entry.id)
             ImageCacheService.shared.invalidateAllCaches(forEntryID: entry.id)
-            trashedCount += 1
         }
 
-        entries.removeAll { idsToDelete.contains($0.id) }
-        selectedEntryIDs.subtract(idsToDelete)
-        favoriteIDs.subtract(idsToDelete)
+        guard !successfullyDeletedIDs.isEmpty else {
+            if failedCount > 0 {
+                showToast("无法将文件移入废纸篓（文件可能只读或被锁定）")
+            }
+            return
+        }
+
+        let trashedCount = successfullyDeletedIDs.count
+        allPhotosLibraryEntries.removeAll { successfullyDeletedIDs.contains($0.id) }
+        captureHistoryRawEntries.removeAll { successfullyDeletedIDs.contains($0.id) }
+        entries.removeAll { successfullyDeletedIDs.contains($0.id) }
+        selectedEntryIDs.subtract(successfullyDeletedIDs)
+        selectedEntryOrder.removeAll { successfullyDeletedIDs.contains($0) }
+        favoriteIDs.subtract(successfullyDeletedIDs)
 
         if entries.isEmpty {
             colorPanelBridge?.detach()
@@ -2518,6 +2649,7 @@ final class AppViewModel: ObservableObject {
             estimatedOutputPixelSize = .zero
             estimatedOutputFormatLabel = ""
             clearLiveTextOCR()
+            clearLivePhoto()
             videoPlayer.stopAndRelease()
             videoEditorState?.cleanup()
             videoEditorState = nil
@@ -2552,7 +2684,11 @@ final class AppViewModel: ObservableObject {
             showRestoreDeletedButton = !deletedSnapshots.isEmpty
         }
         scheduleRestoreButtonAutoDismiss()
-        showToast("已移除 \(trashedCount) 张图片")
+        if failedCount > 0 {
+            showToast("已移除 \(trashedCount) 项（\(failedCount) 项无法移入废纸篓）")
+        } else {
+            showToast("已移除 \(trashedCount) 张图片")
+        }
     }
 
     private func scheduleRestoreButtonAutoDismiss() {
@@ -2777,6 +2913,7 @@ final class AppViewModel: ObservableObject {
     func enterAdvancedEditMode(initialTab: AdvancedEditTab? = nil) {
         guard hasImage, !isCurrentVideo else { return }
         clearLiveTextOCR()
+        clearLivePhoto()
         let cameFromAnnotation = isAnnotationMode
         if let entryID = currentEntry?.id, sessionBaselineEditStates[entryID] == nil {
             sessionBaselineEditStates[entryID] = editState
@@ -2930,6 +3067,8 @@ final class AppViewModel: ObservableObject {
     func enterAnnotationMode() {
         guard hasImage, !isCurrentVideo, !isAnnotationMode else { return }
         clearLiveTextOCR()
+        clearLivePhoto()
+        isCropAspectPortrait = false
         if let entryID = currentEntry?.id, sessionBaselineEditStates[entryID] == nil {
             sessionBaselineEditStates[entryID] = editState
         }
@@ -3092,15 +3231,28 @@ final class AppViewModel: ObservableObject {
             )
             let finalName = (keepsSupportedExt || ext.isEmpty) ? trimmed : "\(trimmed).\(ext)"
             let newURL = oldURL.deletingLastPathComponent().appendingPathComponent(finalName).standardizedFileURL
-            if newURL == oldURL.standardizedFileURL {
+            if newURL.path == oldURL.standardizedFileURL.path {
                 return true
             }
-            if FileManager.default.fileExists(atPath: newURL.path) {
+            let isCaseOnlyRename = newURL.path.lowercased() == oldURL.standardizedFileURL.path.lowercased()
+            if !isCaseOnlyRename && FileManager.default.fileExists(atPath: newURL.path) {
                 showToast("目标文件名已存在")
                 return false
             }
             do {
-                try FileManager.default.moveItem(at: oldURL, to: newURL)
+                if isCaseOnlyRename {
+                    let tempURL = oldURL.deletingLastPathComponent()
+                        .appendingPathComponent(".plane_rename_\(UUID().uuidString)_\(finalName)")
+                    try FileManager.default.moveItem(at: oldURL, to: tempURL)
+                    do {
+                        try FileManager.default.moveItem(at: tempURL, to: newURL)
+                    } catch {
+                        try? FileManager.default.moveItem(at: tempURL, to: oldURL)
+                        throw error
+                    }
+                } else {
+                    try FileManager.default.moveItem(at: oldURL, to: newURL)
+                }
                 let updated = current.renamed(to: newURL)
                 entries[currentIndex] = updated
                 if favoriteIDs.contains(current.id) {
@@ -3136,6 +3288,9 @@ final class AppViewModel: ObservableObject {
                 showToast("重命名失败：\(error.localizedDescription)")
                 return false
             }
+        } else if current.phAssetLocalIdentifier != nil {
+            showToast("系统「照片」图库不支持直接重命名")
+            return false
         } else {
             entries[currentIndex] = current.renamed(toTitle: trimmed)
             showToast("已重命名为「\(trimmed)」")
@@ -3298,15 +3453,28 @@ final class AppViewModel: ObservableObject {
         if let id = selectedAnnotationID,
            var item = editState.annotations.first(where: { $0.id == id }),
            case .watermark(let rect, let text, let style, let fontName, let sizeRatio, _, let density) = item.kind {
-            item.kind = .watermark(
-                rect: rect,
-                text: text,
-                style: style,
-                fontName: fontName,
-                sizeRatio: sizeRatio,
-                rotationDegrees: clamped,
-                density: density
-            )
+            if style == .single {
+                item.rotationDegrees = clamped
+                item.kind = .watermark(
+                    rect: rect,
+                    text: text,
+                    style: style,
+                    fontName: fontName,
+                    sizeRatio: sizeRatio,
+                    rotationDegrees: 0,
+                    density: density
+                )
+            } else {
+                item.kind = .watermark(
+                    rect: rect,
+                    text: text,
+                    style: style,
+                    fontName: fontName,
+                    sizeRatio: sizeRatio,
+                    rotationDegrees: clamped,
+                    density: density
+                )
+            }
             updateAnnotation(item, recordUndo: recordUndo)
         }
     }
@@ -4000,7 +4168,8 @@ final class AppViewModel: ObservableObject {
             hasBakedSpec: hasBakedSpecApplied,
             bakedFormatExtension: bakedFormatExtension,
             collageItems: isCollageMode ? collageItems : nil,
-            collageCanvasSize: isCollageMode ? collageCanvasSize : nil
+            collageCanvasSize: isCollageMode ? collageCanvasSize : nil,
+            activeCollageTemplate: isCollageMode ? activeCollageTemplate : nil
         )
     }
 
@@ -4048,10 +4217,21 @@ final class AppViewModel: ObservableObject {
 
         if let snapSource = snapshot.sourceCIImage {
             sourceCIImage = snapSource
+            if isCollageMode {
+                originalUnbakedSourceCIImage = snapSource
+                if let snapCG = ImagePipelineRenderer.shared.createCGImage(from: snapSource) {
+                    uneditedCGImageCache = snapCG
+                }
+                collageRenderRevision &+= 1
+                let collageRenderID = "__collage__r\(collageRenderRevision)_\(collageItems.count)_\(Int(collageCanvasSize.width))x\(Int(collageCanvasSize.height))"
+                renderedEntryID = collageRenderID
+                uneditedCacheEntryID = collageRenderID
+            }
         }
         if isCollageMode, let snapCollage = snapshot.collageItems, let snapSize = snapshot.collageCanvasSize {
             collageItems = snapCollage
             collageCanvasSize = snapSize
+            activeCollageTemplate = snapshot.activeCollageTemplate
             if let sel = selectedCollageImageID, !collageItems.contains(where: { $0.id == sel }) {
                 selectedCollageImageID = collageItems.first?.id
             }
@@ -4067,7 +4247,7 @@ final class AppViewModel: ObservableObject {
             loadedAdjustAssetsEntryID = nil
             loadedFilterAssetsEntryID = nil
         }
-        if let entry = currentEntry {
+        if !isCollageMode, let entry = currentEntry {
             savedEditStatesByEntryID[entry.id] = editState.isClean ? nil : editState
         }
         if renderChanged {
@@ -4099,7 +4279,7 @@ final class AppViewModel: ObservableObject {
                     undoStack.removeFirst()
                 }
                 redoStack.removeAll()
-                if let entry = currentEntry {
+                if !isCollageMode, let entry = currentEntry {
                     savedEditStatesByEntryID[entry.id] = editState.isClean ? nil : editState
                 }
             }
@@ -4113,7 +4293,7 @@ final class AppViewModel: ObservableObject {
         }
         mutate(&editState.adjustments)
         recomputePreview()
-        if let entry = currentEntry {
+        if !isCollageMode, let entry = currentEntry {
             savedEditStatesByEntryID[entry.id] = editState.isClean ? nil : editState
         }
     }
@@ -4127,7 +4307,7 @@ final class AppViewModel: ObservableObject {
             editState.adjustments = restored
             preAutoEnhanceAdjustments = nil
             recomputePreview()
-            if let entry = currentEntry {
+            if !isCollageMode, let entry = currentEntry {
                 savedEditStatesByEntryID[entry.id] = editState.isClean ? nil : editState
             }
             if isAdvancedEditMode && activeAdvancedTab == .resize {
@@ -4143,7 +4323,7 @@ final class AppViewModel: ObservableObject {
             next.isAutoEnhanced = true
             editState.adjustments = next
             recomputePreview()
-            if let entry = currentEntry {
+            if !isCollageMode, let entry = currentEntry {
                 savedEditStatesByEntryID[entry.id] = editState
             }
             if isAdvancedEditMode && activeAdvancedTab == .resize {
@@ -4186,13 +4366,30 @@ final class AppViewModel: ObservableObject {
             return
         }
         livePhotoTargetEntryID = entry.id
-        livePhotoRequestID = ImageCacheService.shared.loadLivePhoto(for: entry) { [weak self] livePhoto in
-            Task { @MainActor [weak self] in
-                guard let self, self.livePhotoTargetEntryID == entry.id, self.currentEntry?.id == entry.id else { return }
-                self.livePhotoRequestID = nil
-                self.currentLivePhoto = livePhoto
+        ImageCacheService.shared.loadLivePhoto(
+            for: entry,
+            onRequestCreated: { [weak self] reqID in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.livePhotoTargetEntryID == entry.id && self.currentEntry?.id == entry.id {
+                        self.livePhotoRequestID = reqID
+                    } else {
+                        ImageCacheService.shared.cancelLivePhotoRequest(reqID)
+                    }
+                }
+            },
+            completion: { [weak self] livePhoto, isFinal in
+                Task { @MainActor [weak self] in
+                    guard let self, self.livePhotoTargetEntryID == entry.id, self.currentEntry?.id == entry.id else { return }
+                    if isFinal {
+                        self.livePhotoRequestID = nil
+                    }
+                    if let livePhoto {
+                        self.currentLivePhoto = livePhoto
+                    }
+                }
             }
-        }
+        )
     }
 
     func toggleLiveTextOCR() {
@@ -4201,6 +4398,7 @@ final class AppViewModel: ObservableObject {
             clearLiveTextOCR()
             return
         }
+        clearLivePhoto()
 
         let targetEntryID = currentEntry?.id
         ocrAnalysisTask?.cancel()
@@ -4260,7 +4458,14 @@ final class AppViewModel: ObservableObject {
     }
 
     func pinCurrentImageToScreen() {
-        guard !isCurrentVideo, let cg = renderedBaseCGImage else { return }
+        guard !isCurrentVideo else { return }
+        let finalCG: CGImage? = {
+            if let source = sourceCIImage {
+                return ImagePipelineRenderer.shared.renderFinalCGImage(source: source, state: editState) ?? renderedBaseCGImage
+            }
+            return renderedBaseCGImage
+        }()
+        guard let cg = finalCG else { return }
         let scale = NSScreen.main?.backingScaleFactor ?? 2.0
         let url = currentEntry?.url
         QuickAccessManager.shared.pinImageToScreen(
@@ -4269,8 +4474,10 @@ final class AppViewModel: ObservableObject {
             scaleFactor: scale,
             sourceEntryID: currentEntry?.id
         )
-        // 在 App 内点击钉图：自动关闭主界面，仅保留置顶钉图浮窗
-        if let mainWin = NSApp.windows.first(where: { $0.identifier?.rawValue == "LiteViewMainWindow" }) {
+        // 在 App 内点击钉图：仅关闭当前所属主窗口，绝不误关多窗口中的其他主窗口
+        if let mainWin = AppWindowRegistry.shared.window(for: self)
+            ?? NSApp.keyWindow
+            ?? NSApp.windows.first(where: { $0.identifier?.rawValue == "LiteViewMainWindow" && $0.isVisible }) {
             mainWin.close()
         }
         DispatchQueue.main.async {
@@ -4287,7 +4494,7 @@ final class AppViewModel: ObservableObject {
             current: editState.adjustments
         )
         recomputePreview()
-        if let entry = currentEntry {
+        if !isCollageMode, let entry = currentEntry {
             savedEditStatesByEntryID[entry.id] = editState
         }
         showToast("已应用「\(section.rawValue)」自动优化")
@@ -4635,39 +4842,8 @@ final class AppViewModel: ObservableObject {
                 showToast("写入原图失败：\(error.localizedDescription)")
             }
         } else {
-            let encoded = encodeFinalImageData(finalCG, preferredExtension: "png")
-            let resized = encoded?.finalCG ?? ImagePipelineRenderer.shared.applyOutputSpecResize(to: finalCG, spec: editState.outputSpec)
-            let newCI = CIImage(cgImage: resized)
-            sourceCIImage = newCI
-            originalUnbakedSourceCIImage = newCI
-            hasBakedSpecApplied = false
-            bakedFormatExtension = nil
-            renderedBaseCGImage = resized
-            uneditedCGImageCache = resized
-            editState = ImageEditState()
-            undoStack.removeAll()
-            redoStack.removeAll()
-            pendingContinuousUndoState = nil
-            preAutoEnhanceAdjustments = nil
-            pendingManualStepNumber = nil
-            nextStepNumber = 1
-            loadedAdjustAssetsEntryID = nil
-            loadedFilterAssetsEntryID = nil
-            if let id = currentEntry?.id {
-                ImageCacheService.shared.invalidateAllCaches(forEntryID: id)
-                ImageCacheService.shared.primeCachedCIImage(newCI, forEntryID: id)
-                uneditedCacheEntryID = id
-                savedEditStatesByEntryID[id] = nil
-                sessionBaselineEditStates[id] = ImageEditState()
-            }
-            if exitAfter {
-                if let id = currentEntry?.id {
-                    sessionBaselineEditStates.removeValue(forKey: id)
-                }
-                if isAnnotationMode { exitAnnotationMode() }
-                if isAdvancedEditMode { exitAdvancedEditMode() }
-            }
-            showToast("已保存")
+            // 系统「照片」图库或内置演示图无本地可覆盖路径：改为弹出另存为对话框，确保编辑真正落盘而不静默丢失
+            exportCurrentEditedImage()
         }
     }
 
@@ -4734,7 +4910,7 @@ final class AppViewModel: ObservableObject {
                     }
                 }
             }
-            if let window = NSApp.keyWindow ?? NSApp.windows.first {
+            if let window = AppWindowRegistry.shared.window(for: self) ?? NSApp.keyWindow {
                 panel.beginSheetModal(for: window, completionHandler: handleVideoSave)
             } else {
                 handleVideoSave(panel.runModal())
@@ -4747,23 +4923,33 @@ final class AppViewModel: ObservableObject {
             return
         }
         let fmt = imageExportFormat
-        let baseName = currentEntry.map { URL(fileURLWithPath: $0.title).deletingPathExtension().lastPathComponent } ?? "Plane-Edited"
+        let baseName: String = {
+            if isCollageMode {
+                let df = DateFormatter()
+                df.dateFormat = "yyyyMMdd_HHmmss"
+                return "拼图_\(df.string(from: Date()))"
+            }
+            return currentEntry.map { URL(fileURLWithPath: $0.title).deletingPathExtension().lastPathComponent } ?? "Plane-Edited"
+        }()
         let specSnapshot = editState.outputSpec
         let origExt = bakedFormatExtension ?? currentEntry?.url?.pathExtension
-        let currentURLSnapshot = currentEntry?.url?.standardizedFileURL
-        let currentEntryIDSnapshot = currentEntry?.id
-        let previewSpec = ImagePipelineRenderer.shared.encodeWithOutputSpec(
-            cgImage: finalCG,
-            preferredExtension: origExt,
-            defaultFormat: fmt,
-            defaultQuality: imageExportQuality,
-            spec: specSnapshot
-        )
-        let defaultExt = previewSpec?.fileExtension ?? fmt.fileExtension
+        let currentURLSnapshot = isCollageMode ? nil : currentEntry?.url?.standardizedFileURL
+        let currentEntryIDSnapshot = isCollageMode ? nil : currentEntry?.id
+        let defaultExt: String = {
+            switch specSnapshot.formatOption {
+            case .matchOriginal:
+                let cleanOrig = (origExt ?? "").lowercased()
+                return ["png", "jpg", "jpeg", "heic", "tiff", "tif"].contains(cleanOrig) ? cleanOrig : fmt.fileExtension
+            case .jpeg: return "jpg"
+            case .png: return "png"
+            case .heic: return "heic"
+            case .tiff: return "tiff"
+            }
+        }()
 
         let panel = NSSavePanel()
         panel.allowedContentTypes = [fmt.utType, .jpeg, .png, .heic, .tiff]
-        panel.nameFieldStringValue = "\(baseName)-编辑.\(defaultExt)"
+        panel.nameFieldStringValue = isCollageMode ? "\(baseName).\(defaultExt)" : "\(baseName)-编辑.\(defaultExt)"
         panel.canCreateDirectories = true
 
         let quality = imageExportQuality
@@ -4779,58 +4965,71 @@ final class AppViewModel: ObservableObject {
             case "jpg", "jpeg": customSpec.formatOption = .jpeg
             default: break
             }
-            let encodedSpec = ImagePipelineRenderer.shared.encodeWithOutputSpec(
-                cgImage: finalCG,
-                preferredExtension: chosenExt,
-                defaultFormat: fmt,
-                defaultQuality: quality,
-                spec: customSpec
-            )
-            let ok: Bool
-            if let encoded = encodedSpec {
-                ok = (try? encoded.data.write(to: url, options: .atomic)) != nil
-            } else {
-                let chosenFormat: CaptureImageFormat = (chosenExt == "png") ? .png : ((chosenExt == "heic") ? .heic : .jpeg)
-                ok = NativeCaptureEngine.writeImageFile(finalCG, to: url, format: chosenFormat, scaleFactor: 1.0, lossyQuality: quality)
-            }
-
-            if ok {
-                let replacedCurrent = (url.standardizedFileURL == currentURLSnapshot)
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if replacedCurrent, let curID = currentEntryIDSnapshot {
-                        let reloadedCI = ImageCacheService.shared.makePhotoEntry(for: url)
-                        ImageCacheService.shared.invalidateAllCaches(forEntryID: curID)
-                        let freshCI = ImageCacheService.shared.loadCIImage(for: reloadedCI) ?? CIImage(cgImage: finalCG)
-                        ImageCacheService.shared.primeCachedCIImage(freshCI, forEntryID: curID)
-                        self.sourceCIImage = freshCI
-                        self.uneditedCGImageCache = ImagePipelineRenderer.shared.createCGImage(from: freshCI)
-                        self.uneditedCacheEntryID = curID
-                        if let idx = self.entries.firstIndex(where: { $0.id == curID }) {
-                            self.entries[idx] = reloadedCI
-                        }
-                        self.savedEditStatesByEntryID[curID] = nil
-                        self.sessionBaselineEditStates.removeValue(forKey: curID)
-                        self.editState = ImageEditState()
-                        self.recomputePreview()
-                    }
-                    if wasEditing {
-                        if replacedCurrent {
-                            if self.isAnnotationMode { self.exitAnnotationMode() }
-                            if self.isAdvancedEditMode { self.exitAdvancedEditMode() }
-                        } else {
-                            self.abandonEditsAndExit(toastMessage: nil)
-                        }
-                    }
-                    self.showToast("已另存至「\(url.lastPathComponent)」")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let encodedSpec = ImagePipelineRenderer.shared.encodeWithOutputSpec(
+                    cgImage: finalCG,
+                    preferredExtension: chosenExt,
+                    defaultFormat: fmt,
+                    defaultQuality: quality,
+                    spec: customSpec
+                )
+                let ok: Bool
+                if let encoded = encodedSpec {
+                    ok = (try? encoded.data.write(to: url, options: .atomic)) != nil
+                } else {
+                    let chosenFormat: CaptureImageFormat = (chosenExt == "png") ? .png : ((chosenExt == "heic") ? .heic : .jpeg)
+                    ok = NativeCaptureEngine.writeImageFile(finalCG, to: url, format: chosenFormat, scaleFactor: 1.0, lossyQuality: quality)
                 }
-            } else {
-                Task { @MainActor [weak self] in
-                    self?.showToast("保存文件失败")
+
+                if ok {
+                    let replacedCurrent = (currentURLSnapshot != nil && url.standardizedFileURL == currentURLSnapshot)
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if replacedCurrent, let curID = currentEntryIDSnapshot {
+                            let reloadedCI = ImageCacheService.shared.makePhotoEntry(for: url)
+                            ImageCacheService.shared.invalidateAllCaches(forEntryID: curID)
+                            let freshCI = ImageCacheService.shared.loadCIImage(for: reloadedCI) ?? CIImage(cgImage: finalCG)
+                            ImageCacheService.shared.primeCachedCIImage(freshCI, forEntryID: curID)
+                            self.sourceCIImage = freshCI
+                            self.originalUnbakedSourceCIImage = freshCI
+                            self.backgroundSourceBeforeRemoval = nil
+                            self.cachedRemovedBG = nil
+                            self.hasBakedSpecApplied = false
+                            self.bakedFormatExtension = nil
+                            self.loadedAdjustAssetsEntryID = nil
+                            self.loadedFilterAssetsEntryID = nil
+                            self.undoStack.removeAll()
+                            self.redoStack.removeAll()
+                            self.pendingContinuousUndoState = nil
+                            self.preAutoEnhanceAdjustments = nil
+                            self.uneditedCGImageCache = ImagePipelineRenderer.shared.createCGImage(from: freshCI)
+                            self.uneditedCacheEntryID = curID
+                            if let idx = self.entries.firstIndex(where: { $0.id == curID }) {
+                                self.entries[idx] = reloadedCI
+                            }
+                            self.savedEditStatesByEntryID[curID] = nil
+                            self.sessionBaselineEditStates.removeValue(forKey: curID)
+                            self.editState = ImageEditState()
+                            self.recomputePreview()
+                        }
+                        if wasEditing {
+                            if replacedCurrent {
+                                if self.isAnnotationMode { self.exitAnnotationMode() }
+                                if self.isAdvancedEditMode { self.exitAdvancedEditMode() }
+                            } else {
+                                self.abandonEditsAndExit(toastMessage: nil)
+                            }
+                        }
+                        self.showToast("已另存至「\(url.lastPathComponent)」")
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.showToast("保存文件失败")
+                    }
                 }
             }
         }
-        if let window = NSApp.keyWindow ?? NSApp.windows.first {
+        if let window = AppWindowRegistry.shared.window(for: self) ?? NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handleSave)
         } else {
             handleSave(panel.runModal())
@@ -5114,6 +5313,7 @@ final class AppViewModel: ObservableObject {
         isCollageMode = false
         isEditButtonHighlighted = false
         clearLiveTextOCR()
+        clearLivePhoto()
 
         let ctx = makeInAppImagePickerContext()
         let studio = PDFStudioState(
@@ -5153,6 +5353,7 @@ final class AppViewModel: ObservableObject {
         isCollageMode = false
         isEditButtonHighlighted = false
         clearLiveTextOCR()
+        clearLivePhoto()
 
         let ctx = makeInAppImagePickerContext()
         let title = currentEntry?.title ?? "Plane-图像"
@@ -5195,7 +5396,7 @@ final class AppViewModel: ObservableObject {
     func addAnnotation(_ item: AnnotationItem) {
         pushUndoSnapshot()
         editState.annotations.append(item)
-        if let entry = currentEntry {
+        if !isCollageMode, let entry = currentEntry {
             savedEditStatesByEntryID[entry.id] = editState
         }
     }
@@ -5206,7 +5407,7 @@ final class AppViewModel: ObservableObject {
             pushUndoSnapshot()
         }
         editState.annotations[idx] = item
-        if let entry = currentEntry {
+        if !isCollageMode, let entry = currentEntry {
             savedEditStatesByEntryID[entry.id] = editState
         }
     }
@@ -5219,7 +5420,7 @@ final class AppViewModel: ObservableObject {
             selectedAnnotationID = nil
         }
         syncNextStepNumberFromAnnotations()
-        if let entry = currentEntry {
+        if !isCollageMode, let entry = currentEntry {
             savedEditStatesByEntryID[entry.id] = editState.isClean ? nil : editState
         }
     }
@@ -5289,7 +5490,7 @@ final class AppViewModel: ObservableObject {
                     editState.annotations[idx] = item
                 }
             }
-            if let entry = currentEntry {
+            if !isCollageMode, let entry = currentEntry {
                 savedEditStatesByEntryID[entry.id] = editState.isClean ? nil : editState
             }
         } else if !trimmedForEmptyCheck.isEmpty {
@@ -5306,7 +5507,7 @@ final class AppViewModel: ObservableObject {
                 color: annotationColor,
                 lineWidthRatio: annotationLineWidthRatio,
                 lineStyle: annotationLineStyle,
-                opacity: annotationOpacity
+                opacity: 1.0
             )
             addAnnotation(item)
         }
@@ -5507,6 +5708,8 @@ final class AppViewModel: ObservableObject {
         if let orig = originalUnbakedSourceCIImage {
             sourceCIImage = orig
         }
+        backgroundSourceBeforeRemoval = nil
+        cachedRemovedBG = nil
         hasBakedSpecApplied = false
         bakedFormatExtension = nil
         loadedAdjustAssetsEntryID = nil
@@ -5520,7 +5723,7 @@ final class AppViewModel: ObservableObject {
         refreshAdvancedEditAssetsIfNeeded()
         refreshOutputSpecEstimate(immediate: true)
         fitRequestToken += 1
-        if let entry = currentEntry {
+        if !isCollageMode, let entry = currentEntry {
             savedEditStatesByEntryID[entry.id] = nil
         }
         showToast("已还原全部编辑")
@@ -5674,8 +5877,9 @@ final class AppViewModel: ObservableObject {
         editor.exportProgress = 0
         editor.exportStatusMessage = overwriteOriginal ? "正在渲染并保存到原视频..." : "正在渲染导出视频..."
 
-        Task { @MainActor [weak self, weak editor] in
-            guard let self, let editor else { return }
+        videoExportTask?.cancel()
+        videoExportTask = Task { @MainActor [weak self, weak editor] in
+            guard let self, let editor, !Task.isCancelled else { return }
             let snapshot = await editor.makeExportSnapshot()
             let progressBox: @Sendable (Float) -> Void = { [weak self] p in
                 Task { @MainActor [weak self] in

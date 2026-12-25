@@ -970,7 +970,7 @@ struct LiteVideoEditorSidebarPanel: View {
 
                                 VStack(spacing: 4) {
                                     HStack {
-                                        Text("中心时间点").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                        Text("开始时间点").font(.system(size: 10.5)).foregroundStyle(.secondary)
                                         Spacer()
                                         Text(VideoEditorState.formatPrecisionTime(tr.startTime))
                                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())

@@ -54,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var onBootstrapFromScene: (() -> Void)?
     var pendingOpenURLs: [URL] = []
     var hasProcessedLaunchArguments: Bool = false
+    var hasOpenedExternalFilesOnLaunch: Bool = false
     var didFinishLaunching: Bool = false
     var hasDeliveredDidFinishLaunching: Bool = false
     /// 开机自启（Login Item）静默后台启动标记：仅驻留菜单栏，不在 Dock 显示图标也不弹出主窗口
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         !launchedSilentlyAtLogin
     }
 
+    @MainActor
     private func detectLoginItemLaunch(notification: Notification?) -> Bool {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--background") || args.contains("--login-item") {
@@ -79,7 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
         let hasFileArgs = args.dropFirst().contains { !$0.hasPrefix("-") && FileManager.default.fileExists(atPath: $0) }
-        if let isDefaultUserLaunch = (notification?.userInfo?["NSApplicationLaunchIsDefaultUserLaunchKey"] as? NSNumber)?.boolValue,
+        if CapturePreferences.shared.launchAtLogin,
+           let isDefaultUserLaunch = (notification?.userInfo?["NSApplicationLaunchIsDefaultUserLaunchKey"] as? NSNumber)?.boolValue,
            !isDefaultUserLaunch,
            pendingOpenURLs.isEmpty,
            !hasFileArgs {
@@ -702,6 +705,9 @@ final class AppWindowRegistry: ObservableObject {
 
     func markActive(windowSessionID: UUID, vm: AppViewModel, window: NSWindow?) {
         entries[windowSessionID] = Entry(vm: vm, window: window ?? entries[windowSessionID]?.window)
+        if vm === primaryViewModel && primaryClaimedByWindowID == nil {
+            primaryClaimedByWindowID = windowSessionID
+        }
         activeWindowID = windowSessionID
         if activeViewModel !== vm {
             activeViewModel = vm
@@ -756,8 +762,16 @@ final class AppWindowRegistry: ObservableObject {
         entries.values.first(where: { $0.window === window })?.vm
     }
 
-    func visibleOtherMainWindow(excluding window: NSWindow) -> NSWindow? {
+    func window(for vm: AppViewModel) -> NSWindow? {
+        entries.values.first(where: { $0.vm === vm })?.window
+    }
+
+    func visibleOtherMainWindow(excluding window: NSWindow?) -> NSWindow? {
         entries.values.compactMap(\.window).first { $0 !== window && $0.isVisible }
+    }
+
+    func hasOtherVisibleMainWindow(excluding window: NSWindow?) -> Bool {
+        visibleOtherMainWindow(excluding: window) != nil
     }
 
     func takePendingURLsForNewWindow() -> [URL]? {
@@ -1012,7 +1026,7 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                     }
                     if let vm = self.vm {
                         AppWindowRegistry.shared.markActive(windowSessionID: self.windowSessionID, vm: vm, window: window)
-                        if !vm.isMainWindowVisible {
+                        if !vm.isMainWindowVisible || (!vm.hasMedia && vm.entries.isEmpty) {
                             vm.isMainWindowVisible = true
                             vm.restoreCurrentMediaIfNeeded()
                         }
@@ -1028,8 +1042,10 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                     }
                     self?.interactionGuard?.detach()
                     self?.interactionGuard = nil
+                    let hasOtherMainWin = AppWindowRegistry.shared.hasOtherVisibleMainWindow(excluding: window)
                     // 1. 卸载主界面视图树并释放本窗口的大图解码、渲染管道、网格缩略图与视频等全部重型内存
-                    self?.vm?.releaseHeavyMemoryForBackground()
+                    // 多窗口场景下仅释放当前窗口私有状态，不取消其他可见窗口的全局缩略图与缓存
+                    self?.vm?.releaseHeavyMemoryForBackground(isLastVisibleWindow: !hasOtherMainWin)
                     if let contentView = window?.contentView {
                         contentView.needsLayout = true
                         contentView.layoutSubtreeIfNeeded()
@@ -1082,6 +1098,22 @@ struct SettingsWindowConfigurator: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
+    }
+
+    @MainActor
+    static func prepareForOpen(tab: SettingsTab? = nil, mediaPane: MediaSubPane? = nil) {
+        if let tab {
+            SettingsNavigationState.shared.selectedTab = tab
+        }
+        if let mediaPane {
+            SettingsNavigationState.shared.mediaPane = mediaPane
+        }
+        SettingsNavigationState.shared.isSettingsWindowVisible = true
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if let existing = NSApp.windows.first(where: { $0.identifier?.rawValue == "LiteViewSettingsWindow" }) {
+            restoreSettingsWindowFrameIfNeeded(existing)
+        }
     }
 
     @MainActor
@@ -1207,12 +1239,8 @@ private struct MainWindowSceneHostView: View {
         self.onPresentOnboardingIfNeeded = onPresentOnboardingIfNeeded
         let sid = UUID()
         _windowSessionID = State(initialValue: sid)
-        let silent = appDelegate.launchedSilentlyAtLogin
         _vm = StateObject(wrappedValue: {
             let allocated = AppWindowRegistry.shared.allocateViewModel(for: sid)
-            if !silent && !allocated.isMainWindowVisible {
-                allocated.isMainWindowVisible = true
-            }
             return allocated
         }())
     }
@@ -1239,19 +1267,22 @@ private struct MainWindowSceneHostView: View {
         .onAppear {
             onBootstrap()
             if appDelegate.launchedSilentlyAtLogin {
-                vm.releaseHeavyMemoryForBackground()
+                vm.releaseHeavyMemoryForBackground(isLastVisibleWindow: true)
                 return
+            }
+            if !vm.isMainWindowVisible {
+                vm.isMainWindowVisible = true
             }
             var openedExternalFiles = false
             if let queuedNewWinURLs = AppWindowRegistry.shared.takePendingURLsForNewWindow() {
                 openedExternalFiles = true
-                if !vm.isMainWindowVisible { vm.isMainWindowVisible = true }
+                appDelegate.hasOpenedExternalFilesOnLaunch = true
                 vm.open(urls: queuedNewWinURLs)
             } else {
                 let pendingURLs = appDelegate.drainPendingOpenURLs()
                 if !pendingURLs.isEmpty {
                     openedExternalFiles = true
-                    if !vm.isMainWindowVisible { vm.isMainWindowVisible = true }
+                    appDelegate.hasOpenedExternalFilesOnLaunch = true
                     vm.open(urls: pendingURLs)
                 } else if !appDelegate.hasProcessedLaunchArguments {
                     appDelegate.hasProcessedLaunchArguments = true
@@ -1262,7 +1293,7 @@ private struct MainWindowSceneHostView: View {
                     }
                     if !fileURLs.isEmpty {
                         openedExternalFiles = true
-                        if !vm.isMainWindowVisible { vm.isMainWindowVisible = true }
+                        appDelegate.hasOpenedExternalFilesOnLaunch = true
                         vm.open(urls: fileURLs)
                     }
                 }
@@ -1293,8 +1324,10 @@ struct LiteViewApp: App {
         if let active = windowRegistry.activeMainWindow() {
             return active
         }
+        // 仅复用当前可见（尚未被关闭注销）的主窗口，绝不错误复活已关闭且 VM 已脱离注册表的缓存二号窗
         return NSApp.windows.first(where: { win in
-            win.identifier?.rawValue == "LiteViewMainWindow"
+            guard win.isVisible else { return false }
+            return win.identifier?.rawValue == "LiteViewMainWindow"
             || (
                 !(win is NSPanel)
                 && win.canBecomeMain
@@ -1353,15 +1386,24 @@ struct LiteViewApp: App {
         }
     }
 
-    private func openCaptureSettingsWindow() {
+    private func openSettingsWindow(tab: SettingsTab? = nil, mediaPane: MediaSubPane? = nil) {
+        if let tab {
+            SettingsNavigationState.shared.selectedTab = tab
+        }
+        if let mediaPane {
+            SettingsNavigationState.shared.mediaPane = mediaPane
+        }
         SettingsNavigationState.shared.isSettingsWindowVisible = true
-        SettingsNavigationState.shared.selectedTab = .capture
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         if let existing = NSApp.windows.first(where: { $0.identifier?.rawValue == "LiteViewSettingsWindow" }) {
             SettingsWindowConfigurator.restoreSettingsWindowFrameIfNeeded(existing)
         }
         openSettings()
+    }
+
+    private func openCaptureSettingsWindow() {
+        openSettingsWindow(tab: .capture)
     }
 
     private func setupAppCallbacksIfNeeded() {
@@ -1390,7 +1432,7 @@ struct LiteViewApp: App {
             if silentLogin {
                 for vm in windowRegistry.allActiveViewModels {
                     vm.isMainWindowVisible = false
-                    vm.releaseHeavyMemoryForBackground()
+                    vm.releaseHeavyMemoryForBackground(isLastVisibleWindow: true)
                 }
                 for win in NSApp.windows where win.identifier?.rawValue == "LiteViewMainWindow" {
                     win.alphaValue = 0
@@ -1401,10 +1443,19 @@ struct LiteViewApp: App {
                 LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows()
                 return
             }
-            if !OnboardingWindowController.hasCompletedOnboarding {
+            if !appDelegate.hasOpenedExternalFilesOnLaunch
+                && appDelegate.pendingOpenURLs.isEmpty
+                && !OnboardingWindowController.hasCompletedOnboarding {
                 presentFirstLaunchOnboardingIfNeeded()
+            } else if let existing = findExistingMainWindow() {
+                // 主窗已由默认 WindowGroup 创建完毕：直接同步居中并显示，绝不额外再调 openWindow 造成双窗竞态
+                openOrFocusMainWindow(centerOnScreen: true, restoreMediaIfNeeded: !appDelegate.hasOpenedExternalFilesOnLaunch)
+                _ = existing
             } else {
-                openOrFocusMainWindow(centerOnScreen: true)
+                // 等待下一轮主循环，若默认 WindowGroup 尚未挂载再兜底打开主窗
+                DispatchQueue.main.async {
+                    openOrFocusMainWindow(centerOnScreen: true, restoreMediaIfNeeded: !appDelegate.hasOpenedExternalFilesOnLaunch)
+                }
             }
         }
         appDelegate.onOpenURLs = { urls in
@@ -1457,6 +1508,9 @@ struct LiteViewApp: App {
                 .keyboardShortcut("n", modifiers: .command)
 
                 Button("打开图片或文件夹...") {
+                    if findExistingMainWindow() == nil {
+                        openOrFocusMainWindow(centerOnScreen: true, restoreMediaIfNeeded: false)
+                    }
                     windowRegistry.activeViewModel.openPanel()
                 }
                 .keyboardShortcut("o", modifiers: .command)
@@ -1534,12 +1588,12 @@ struct LiteViewApp: App {
                 Button("适应窗口") {
                     windowRegistry.activeViewModel.fitRequestToken += 1
                 }
-                .keyboardShortcut("0", modifiers: [])
+                .keyboardShortcut("0", modifiers: .command)
 
                 Button("实际大小 (1:1)") {
                     windowRegistry.activeViewModel.actualSizeRequestToken += 1
                 }
-                .keyboardShortcut("1", modifiers: [])
+                .keyboardShortcut("1", modifiers: .command)
 
                 Divider()
 

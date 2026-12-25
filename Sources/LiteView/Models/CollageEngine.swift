@@ -245,15 +245,20 @@ enum CollageLayoutEngine {
         for row in rows {
             let rowAspect = max(0.01, row.reduce(CGFloat(0)) { $0 + items[$1].aspectRatio })
             let availW = max(16, contentWidth - gap * CGFloat(max(0, row.count - 1)))
-            let rowHeight = (availW / rowAspect).rounded()
+            let exactRowHeight = availW / rowAspect
+            let rowHeight = max(16, exactRowHeight.rounded())
+            // 使用精确累计横坐标（而非先对 rowHeight 取整后再逐项累加），彻底避免多图宽行末图被误差挤压
+            var accumRatio: CGFloat = 0
             var cursorX: CGFloat = 0
             for (colIdx, idx) in row.enumerated() {
-                let width: CGFloat
+                accumRatio += items[idx].aspectRatio
+                let nextX: CGFloat
                 if colIdx == row.count - 1 {
-                    width = max(16, contentWidth.rounded() - cursorX)
+                    nextX = contentWidth.rounded()
                 } else {
-                    width = max(16, (rowHeight * items[idx].aspectRatio).rounded())
+                    nextX = (availW * (accumRatio / rowAspect) + gap * CGFloat(colIdx)).rounded()
                 }
+                let width = max(16, nextX - cursorX)
                 updated[idx].frame = CGRect(x: cursorX, y: cursorY, width: width, height: rowHeight)
                 cursorX += width + gap
             }

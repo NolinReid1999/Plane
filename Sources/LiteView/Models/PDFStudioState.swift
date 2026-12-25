@@ -155,6 +155,7 @@ struct PDFPlacedImageItem: Identifiable, Equatable {
         title: String,
         sourceURL: URL? = nil,
         originalCGImage: CGImage,
+        removedBGCGImage: CGImage? = nil,
         editState: ImageEditState = ImageEditState(),
         normalizedFrame: CGRect = CGRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
     ) {
@@ -162,14 +163,16 @@ struct PDFPlacedImageItem: Identifiable, Equatable {
         self.title = title
         self.sourceURL = sourceURL
         self.originalCGImage = originalCGImage
+        self.removedBGCGImage = removedBGCGImage
         let ci = CIImage(cgImage: originalCGImage)
         self.sourceCIImage = ci
         self.editState = editState
         self.normalizedFrame = normalizedFrame
+        let baseCI: CIImage = (editState.isBackgroundRemoved ? removedBGCGImage.map(CIImage.init(cgImage:)) : nil) ?? ci
         if editState.isClean {
             self.renderedCGImage = originalCGImage
         } else {
-            self.renderedCGImage = ImagePipelineRenderer.shared.renderFinalCGImage(source: ci, state: editState) ?? originalCGImage
+            self.renderedCGImage = ImagePipelineRenderer.shared.renderFinalCGImage(source: baseCI, state: editState) ?? originalCGImage
         }
     }
 
@@ -272,6 +275,10 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
     @Published var activeTab: PDFStudioTab = .page {
         didSet {
+            if oldValue == .markup && activeTab != .markup {
+                commitInlineTextIfNeeded()
+                selectedAnnotationID = nil
+            }
             if activeTab == .crop {
                 syncDraftCropToSelectedImage()
             } else if activeTab == .page {
@@ -667,11 +674,25 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
     func resetSelectedImageAllEdits() {
         guard isCurrentSelectedOrPageDirty else { return }
+        commitInlineTextIfNeeded()
         recordUndoPoint()
         if let idx = selectedImageIndex, pages.indices.contains(selectedPageIndex) {
+            let oldFrame = pages[selectedPageIndex].items[idx].normalizedFrame
+            let pageSize = pages[selectedPageIndex].pageSizePoints
             pages[selectedPageIndex].items[idx].editState = ImageEditState()
             pages[selectedPageIndex].items[idx].rerender()
+            let origAspect = pages[selectedPageIndex].items[idx].effectiveAspectRatio
+            let newNormH = (oldFrame.width * pageSize.width) / max(0.05, origAspect) / max(1, pageSize.height)
+            let clampedH = max(0.05, min(1.0, newNormH))
+            let newNormW = (clampedH * pageSize.height * origAspect) / max(1, pageSize.width)
+            pages[selectedPageIndex].items[idx].normalizedFrame = CGRect(
+                x: oldFrame.midX - newNormW * 0.5,
+                y: oldFrame.midY - clampedH * 0.5,
+                width: newNormW,
+                height: clampedH
+            )
             syncDraftCropToSelectedImage()
+            refreshHistogramOnly()
         }
         if pages.indices.contains(selectedPageIndex), !pages[selectedPageIndex].annotations.isEmpty {
             pages[selectedPageIndex].annotations.removeAll()
@@ -837,10 +858,10 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         setStepNumberSizeRatio(cur + delta)
     }
 
-    func setAnnotationColor(_ color: RGBAColor) {
+    func setAnnotationColor(_ color: RGBAColor, recordUndo: Bool = true) {
         annotationColor = color
         if selectedAnnotationID != nil {
-            updateSelectedAnnotation { $0.color = color }
+            updateSelectedAnnotation({ $0.color = color }, recordUndo: recordUndo)
         }
     }
 
@@ -1466,14 +1487,23 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
     }
 
+    private var cachedUncroppedPreviewKey: (UUID, Int)? = nil
+    private var cachedUncroppedPreviewImage: CGImage? = nil
+
     func uncroppedPreviewCGImage(for item: PDFPlacedImageItem) -> CGImage {
         if item.editState.cropRect == nil {
             return item.renderedCGImage
         }
+        if let key = cachedUncroppedPreviewKey, key.0 == item.id, key.1 == item.renderVersion, let cached = cachedUncroppedPreviewImage {
+            return cached
+        }
         var tempState = item.editState
         tempState.cropRect = nil
         let baseCI = (item.editState.isBackgroundRemoved ? item.removedBGCGImage.map(CIImage.init(cgImage:)) : nil) ?? item.sourceCIImage
-        return ImagePipelineRenderer.shared.renderFinalCGImage(source: baseCI, state: tempState) ?? item.renderedCGImage
+        let rendered = ImagePipelineRenderer.shared.renderFinalCGImage(source: baseCI, state: tempState) ?? item.renderedCGImage
+        cachedUncroppedPreviewKey = (item.id, item.renderVersion)
+        cachedUncroppedPreviewImage = rendered
+        return rendered
     }
 
     private func uncroppedRenderedAspectRatio(for item: PDFPlacedImageItem) -> CGFloat {
@@ -1505,6 +1535,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func undo() {
+        cancelInlineTextEditing()
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(captureSnapshot())
         pages = prev.pages
@@ -1518,6 +1549,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func redo() {
+        cancelInlineTextEditing()
         guard let next = redoStack.popLast() else { return }
         undoStack.append(captureSnapshot())
         pages = next.pages
@@ -1533,6 +1565,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     // MARK: - 页面管理
 
     func selectPage(_ id: UUID) {
+        commitInlineTextIfNeeded()
         guard let page = pages.first(where: { $0.id == id }) else { return }
         selectedPageID = id
         selectedAnnotationID = nil
@@ -1544,6 +1577,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func addBlankPage(afterPageID: UUID? = nil) {
+        commitInlineTextIfNeeded()
         recordUndoPoint()
         let template = currentPage ?? PDFStudioPage()
         let newPage = PDFStudioPage(
@@ -1568,6 +1602,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func duplicatePage(id: UUID) {
+        commitInlineTextIfNeeded()
         guard let idx = pages.firstIndex(where: { $0.id == id }) else { return }
         recordUndoPoint()
         let src = pages[idx]
@@ -1577,8 +1612,21 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                 title: item.title,
                 sourceURL: item.sourceURL,
                 originalCGImage: item.originalCGImage,
+                removedBGCGImage: item.removedBGCGImage,
                 editState: item.editState,
                 normalizedFrame: item.normalizedFrame
+            )
+        }
+        let copiedAnnotations = src.annotations.map { ann in
+            AnnotationItem(
+                id: UUID(),
+                kind: ann.kind,
+                color: ann.color,
+                lineWidthRatio: ann.lineWidthRatio,
+                lineStyle: ann.lineStyle,
+                opacity: ann.opacity,
+                rotationDegrees: ann.rotationDegrees,
+                cornerRadiusRatio: ann.cornerRadiusRatio
             )
         }
         let copyPage = PDFStudioPage(
@@ -1588,7 +1636,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             marginPt: src.marginPt,
             backgroundColor: src.backgroundColor,
             items: copiedItems,
-            annotations: src.annotations
+            annotations: copiedAnnotations
         )
         pages.insert(copyPage, at: idx + 1)
         selectedPageID = copyPage.id
@@ -1599,6 +1647,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func deletePage(id: UUID) {
+        commitInlineTextIfNeeded()
         guard pages.count > 1, let idx = pages.firstIndex(where: { $0.id == id }) else {
             showToast("至少保留 1 个页面")
             return
@@ -1614,13 +1663,18 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func movePage(id: UUID, offset: Int) {
+        commitInlineTextIfNeeded()
         guard let idx = pages.firstIndex(where: { $0.id == id }) else { return }
         let dest = idx + offset
         guard pages.indices.contains(dest) else { return }
         recordUndoPoint()
         let page = pages.remove(at: idx)
         pages.insert(page, at: dest)
-        selectedPageID = page.id
+        if selectedPageID != page.id {
+            selectedPageID = page.id
+            selectedImageID = nil
+            selectedAnnotationID = nil
+        }
     }
 
     func setCurrentPageSizePreset(_ preset: PDFPageSizePreset) {
@@ -1691,9 +1745,12 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
     func openSystemColorPanelForPageBackground() {
         let initial = currentPage?.backgroundColor ?? RGBAColor(red: 1, green: 1, blue: 1, alpha: 1)
+        var didPushUndo = false
         let bridge = PageBackgroundColorPanelBridge { [weak self] picked in
             Task { @MainActor [weak self] in
-                self?.setCurrentPageBackgroundColor(picked, recordUndo: false)
+                guard let self else { return }
+                self.setCurrentPageBackgroundColor(picked, recordUndo: !didPushUndo)
+                didPushUndo = true
             }
         }
         pageBgColorPanelBridge = bridge
@@ -1701,9 +1758,12 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func openSystemColorPanelForMarkup() {
+        var didPushUndo = false
         let bridge = PageBackgroundColorPanelBridge { [weak self] picked in
             Task { @MainActor [weak self] in
-                self?.annotationColor = picked
+                guard let self else { return }
+                self.setAnnotationColor(picked, recordUndo: !didPushUndo)
+                didPushUndo = true
             }
         }
         markupColorPanelBridge = bridge
@@ -1858,12 +1918,17 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         guard pages.indices.contains(selectedPageIndex) else { return }
         guard let itemIdx = pages[selectedPageIndex].items.firstIndex(where: { $0.id == itemID }) else { return }
         if recordUndo { recordUndoPoint() }
-        let clampedW = max(0.04, min(1.5, newFrame.width))
-        let clampedH = max(0.04, min(1.5, newFrame.height))
-        let clampedX = max(-clampedW + 0.05, min(0.95, newFrame.origin.x))
-        let clampedY = max(-clampedH + 0.05, min(0.95, newFrame.origin.y))
+        var w = max(0.04, newFrame.width)
+        var h = max(0.04, newFrame.height)
+        if w > 1.5 || h > 1.5 {
+            let scaleDown = min(1.5 / w, 1.5 / h)
+            w = max(0.04, w * scaleDown)
+            h = max(0.04, h * scaleDown)
+        }
+        let clampedX = max(-w + 0.05, min(0.95, newFrame.origin.x))
+        let clampedY = max(-h + 0.05, min(0.95, newFrame.origin.y))
         pages[selectedPageIndex].items[itemIdx].normalizedFrame = CGRect(
-            x: clampedX, y: clampedY, width: clampedW, height: clampedH
+            x: clampedX, y: clampedY, width: w, height: h
         )
     }
 
@@ -1939,13 +2004,16 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         recordUndoPoint()
         let src = pages[selectedPageIndex].items[itemIdx]
         var shiftedFrame = src.normalizedFrame
-        shiftedFrame.origin.x = min(0.92 - shiftedFrame.width, shiftedFrame.origin.x + 0.04)
-        shiftedFrame.origin.y = min(0.92 - shiftedFrame.height, shiftedFrame.origin.y + 0.04)
+        let maxOriginX = max(0.02, 0.96 - shiftedFrame.width)
+        let maxOriginY = max(0.02, 0.96 - shiftedFrame.height)
+        shiftedFrame.origin.x = max(0.02, min(maxOriginX, shiftedFrame.origin.x + 0.04))
+        shiftedFrame.origin.y = max(0.02, min(maxOriginY, shiftedFrame.origin.y + 0.04))
         let copy = PDFPlacedImageItem(
             id: UUID(),
             title: src.title,
             sourceURL: src.sourceURL,
             originalCGImage: src.originalCGImage,
+            removedBGCGImage: src.removedBGCGImage,
             editState: src.editState,
             normalizedFrame: shiftedFrame
         )
@@ -2039,11 +2107,12 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     private func refreshHistogramOnly() {
-        guard let rendered = selectedImage?.renderedCGImage else { return }
+        guard let targetID = selectedImageID, let rendered = selectedImage?.renderedCGImage else { return }
         Task.detached(priority: .utility) { [weak self] in
             let hist = ImagePipelineRenderer.shared.computeHistogram(from: CIImage(cgImage: rendered))
             await MainActor.run {
-                self?.histogramData = hist
+                guard let self, self.selectedImageID == targetID else { return }
+                self.histogramData = hist
             }
         }
     }
@@ -2191,7 +2260,7 @@ enum PDFStudioExporter {
         if compression.compressionMode == .targetFileSize {
             let targetBytes = max(30 * 1024, compression.targetMaxKilobytes * 1024)
             // 先试高画质，再二分搜索质量与适度降采样以满足目标体积上限
-            let highTry = buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI, jpegQuality: 0.90)
+            let highTry = buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI, jpegQuality: 0.90, stripMetadata: compression.stripMetadata)
             if let highTry, highTry.count <= targetBytes {
                 return highTry
             }
@@ -2200,7 +2269,7 @@ enum PDFStudioExporter {
             var bestData: Data? = nil
             for _ in 0..<6 {
                 let midQ = (lowQ + highQ) * 0.5
-                if let attempt = buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI ?? 180, jpegQuality: midQ) {
+                if let attempt = buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI ?? 180, jpegQuality: midQ, stripMetadata: compression.stripMetadata) {
                     if attempt.count <= targetBytes {
                         bestData = attempt
                         lowQ = midQ
@@ -2210,17 +2279,18 @@ enum PDFStudioExporter {
                 }
             }
             if let bestData { return bestData }
-            return buildPDFData(pages: pages, dpiCap: min(compression.resolution.maxDPI ?? 120, 120), jpegQuality: 0.25)
+            return buildPDFData(pages: pages, dpiCap: min(compression.resolution.maxDPI ?? 120, 120), jpegQuality: 0.25, stripMetadata: compression.stripMetadata)
         } else {
             let q: Double? = (compression.hasCustomQuality && compression.quality < 0.99) ? compression.quality : nil
-            return buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI, jpegQuality: q)
+            return buildPDFData(pages: pages, dpiCap: compression.resolution.maxDPI, jpegQuality: q, stripMetadata: compression.stripMetadata)
         }
     }
 
     private static func buildPDFData(
         pages: [PDFStudioPage],
         dpiCap: CGFloat?,
-        jpegQuality: Double?
+        jpegQuality: Double?,
+        stripMetadata: Bool
     ) -> Data? {
         let mutableData = NSMutableData()
         guard let consumer = CGDataConsumer(data: mutableData as CFMutableData) else {
@@ -2228,7 +2298,17 @@ enum PDFStudioExporter {
         }
 
         var initialBox = CGRect(origin: .zero, size: pages[0].pageSizePoints)
-        guard let ctx = CGContext(consumer: consumer, mediaBox: &initialBox, nil) else {
+        let auxiliaryInfo: CFDictionary? = stripMetadata
+            ? ([
+                kCGPDFContextCreator: "",
+                kCGPDFContextAuthor: "",
+                kCGPDFContextTitle: ""
+            ] as CFDictionary)
+            : ([
+                kCGPDFContextCreator: "Plane PDF Studio",
+                kCGPDFContextTitle: pages.first?.items.first?.title ?? "Plane PDF"
+            ] as CFDictionary)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &initialBox, auxiliaryInfo) else {
             return nil
         }
 

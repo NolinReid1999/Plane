@@ -98,9 +98,23 @@ final class QuickAccessManager: ObservableObject {
             }
 
             if candidateURLs.count < 8 {
-                let exportDir = await MainActor.run { CapturePreferences.shared.exportDirectoryURL.standardizedFileURL }
+                let (exportDir, extraPaths) = await MainActor.run {
+                    (CapturePreferences.shared.exportDirectoryURL.standardizedFileURL,
+                     CapturePreferences.shared.captureHistorySourceFolderPaths)
+                }
+                let genericNames: Set<String> = ["desktop", "downloads", "documents", "pictures", "movies"]
+                let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+                let isGenericExportDir = exportDir.path == homePath || (
+                    exportDir.deletingLastPathComponent().path == homePath &&
+                    genericNames.contains(exportDir.lastPathComponent.lowercased())
+                )
+                let passesGenericFilter: (URL) -> Bool = { u in
+                    guard isGenericExportDir else { return true }
+                    let n = u.lastPathComponent.lowercased()
+                    return n.hasPrefix("plane") || n.hasPrefix("liteview") || n.hasPrefix("screenshot") || n.hasPrefix("截屏") || n.hasPrefix("录屏")
+                }
                 if let files = try? fm.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
-                    let valid = files.filter { SupportedImages.isSupported($0) }
+                    let valid = files.filter { SupportedImages.isSupported($0) && passesGenericFilter($0) }
                     candidateURLs.append(contentsOf: valid)
                 }
                 if let subdirs = try? fm.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
@@ -110,6 +124,12 @@ final class QuickAccessManager: ObservableObject {
                            let subFiles = try? fm.contentsOfDirectory(at: sub, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
                             candidateURLs.append(contentsOf: subFiles.filter { SupportedImages.isSupported($0) })
                         }
+                    }
+                }
+                for folderPath in extraPaths {
+                    let dir = URL(fileURLWithPath: folderPath).standardizedFileURL
+                    if let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+                        candidateURLs.append(contentsOf: files.filter { SupportedImages.isSupported($0) })
                     }
                 }
             }
@@ -162,6 +182,7 @@ final class QuickAccessManager: ObservableObject {
 
             let finalRecords = records
             await MainActor.run {
+                guard self.isMenuBarPopoverVisible else { return }
                 if self.recentHistory.isEmpty || self.recentHistory.contains(where: { $0.thumbnailCGImage == nil }) {
                     self.recentHistory = finalRecords
                 }
@@ -347,7 +368,7 @@ final class QuickAccessManager: ObservableObject {
                 kind: resolvedKind,
                 url: newURL,
                 thumbnailCGImage: newThumbnail ?? old.thumbnailCGImage,
-                fullCGImage: resolvedKind == .videoRecording ? nil : (newThumbnail ?? old.fullCGImage),
+                fullCGImage: nil,
                 pixelWidth: newThumbnail?.width ?? old.pixelWidth,
                 pixelHeight: newThumbnail?.height ?? old.pixelHeight,
                 scaleFactor: old.scaleFactor,
@@ -410,14 +431,36 @@ final class QuickAccessManager: ObservableObject {
         }
         panel.directoryURL = destDir
         panel.canCreateDirectories = true
+        let prevPolicy = NSApp.activationPolicy()
+        if prevPolicy != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let dest = panel.url {
-            try? FileManager.default.removeItem(at: dest)
-            try? FileManager.default.copyItem(at: record.url, to: dest)
-            CapturePreferences.shared.recordCaptureHistoryURL(dest)
-            onNotifyToast?("已保存：\(dest.lastPathComponent)")
-            if CapturePreferences.shared.quickAccessOpenInFinderAfterSave {
-                NSWorkspace.shared.activateFileViewerSelecting([dest])
+        let response = panel.runModal()
+        if prevPolicy != .regular {
+            LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows()
+        }
+        if response == .OK, let dest = panel.url {
+            if dest.standardizedFileURL == record.url.standardizedFileURL {
+                CapturePreferences.shared.recordCaptureHistoryURL(dest)
+                onNotifyToast?("已保存：\(dest.lastPathComponent)")
+                if CapturePreferences.shared.quickAccessOpenInFinderAfterSave {
+                    NSWorkspace.shared.activateFileViewerSelecting([dest])
+                }
+                return
+            }
+            do {
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try FileManager.default.removeItem(at: dest)
+                }
+                try FileManager.default.copyItem(at: record.url, to: dest)
+                CapturePreferences.shared.recordCaptureHistoryURL(dest)
+                onNotifyToast?("已保存：\(dest.lastPathComponent)")
+                if CapturePreferences.shared.quickAccessOpenInFinderAfterSave {
+                    NSWorkspace.shared.activateFileViewerSelecting([dest])
+                }
+            } catch {
+                onNotifyToast?("保存失败：\(error.localizedDescription)")
             }
         }
     }
@@ -431,25 +474,29 @@ final class QuickAccessManager: ObservableObject {
         dismissCard(id: record.id)
     }
 
-    func pinImageToScreen(id: UUID = UUID(), cgImage: CGImage, fileURL: URL?, scaleFactor: CGFloat = 2.0, sourceEntryID: String? = nil) {
+    func pinImageToScreen(id: UUID = UUID(), cgImage: CGImage, fileURL: URL?, scaleFactor: CGFloat = 2.0, sourceEntryID: String? = nil, preferredRect: CGRect? = nil) {
         pinWindows[id]?.close()
         let prefs = CapturePreferences.shared
         // 钉图浮窗自身带圆角与原生系统阴影：若来源是带透明阴影留白的窗口截图，自动裁掉透明阴影留白紧贴窗口本体
         let pinCGImage = NativeCaptureEngine.trimWindowShadowHaloForPinning(from: cgImage)
-        let resolvedURL = fileURL ?? prefs.makeOutputURL(kind: .screenshot, ext: prefs.imageFormat.fileExtension)
         let hasExistingSourceFile = fileURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        let suggestedFilename = fileURL?.lastPathComponent
+            ?? (CaptureOutputNaming.resolveBaseName(template: prefs.screenshotFileNameTemplate, kind: .screenshot) + "." + prefs.imageFormat.fileExtension)
+        let resolvedURL = fileURL ?? prefs.exportDirectoryURL.appendingPathComponent(suggestedFilename)
         let win = PinnedScreenshotWindow(
             cgImage: pinCGImage,
             scaleFactor: scaleFactor,
             fileURL: resolvedURL,
+            preferredRect: preferredRect,
             onCopy: { [weak self] in
                 let p = CapturePreferences.shared
+                let fileExistsOnDisk = FileManager.default.fileExists(atPath: resolvedURL.path)
                 NativeCaptureEngine.copyScreenshotToPasteboard(
                     cgImage: pinCGImage,
                     fileURL: resolvedURL,
                     format: p.imageFormat,
                     scaleFactor: scaleFactor,
-                    policy: p.clipboardPolicy,
+                    policy: fileExistsOnDisk ? p.clipboardPolicy : .imageOnly,
                     lossyQuality: p.jpegQuality
                 )
                 self?.onNotifyToast?("已复制高清图像到剪贴板")
@@ -467,14 +514,24 @@ final class QuickAccessManager: ObservableObject {
                     try? FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
                 }
                 panel.directoryURL = destDir
-                panel.nameFieldStringValue = resolvedURL.lastPathComponent
+                panel.nameFieldStringValue = suggestedFilename
                 panel.canCreateDirectories = true
+                let prevPolicy = NSApp.activationPolicy()
+                if prevPolicy != .regular {
+                    NSApp.setActivationPolicy(.regular)
+                }
                 NSApp.activate(ignoringOtherApps: true)
-                if panel.runModal() == .OK, let dest = panel.url {
+                let resp = panel.runModal()
+                if prevPolicy != .regular {
+                    LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows()
+                }
+                if resp == .OK, let dest = panel.url {
+                    let ext = dest.pathExtension.lowercased()
+                    let chosenFmt: CaptureImageFormat = (ext == "jpg" || ext == "jpeg") ? .jpeg : ((ext == "heic" || ext == "heif") ? .heic : ((ext == "png") ? .png : fmt))
                     let ok = NativeCaptureEngine.writeImageFile(
                         pinCGImage,
                         to: dest,
-                        format: fmt,
+                        format: chosenFmt,
                         scaleFactor: scaleFactor,
                         lossyQuality: p.jpegQuality
                     )
@@ -1056,11 +1113,12 @@ private struct QuickAccessCardView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 10)
                 .onChanged { val in
-                    guard prefs.quickAccessTwoFingerSwipeDismiss else { return }
+                    // 启用拖拽分享时让位给系统 .onDrag，避免拖到其他 App 中途误触发滑走关闭
+                    guard prefs.quickAccessTwoFingerSwipeDismiss && !prefs.quickAccessDragDropEnabled else { return }
                     swipeOffsetX = val.translation.width
                 }
                 .onEnded { val in
-                    guard prefs.quickAccessTwoFingerSwipeDismiss else { return }
+                    guard prefs.quickAccessTwoFingerSwipeDismiss && !prefs.quickAccessDragDropEnabled else { return }
                     if abs(val.translation.width) > 60 {
                         withAnimation(.easeOut(duration: 0.18)) {
                             swipeOffsetX = val.translation.width > 0 ? 320 : -320
@@ -1408,6 +1466,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         cgImage: CGImage,
         scaleFactor: CGFloat,
         fileURL: URL,
+        preferredRect: CGRect? = nil,
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
         onOpen: @escaping () -> Void,
@@ -1441,7 +1500,15 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         self.onDeleteCallback = onDelete
         self.onCloseCallback = onClose
 
-        let origin = NSPoint(x: (vf.midX - initialSize.width * 0.5).rounded(), y: (vf.midY - initialSize.height * 0.5).rounded())
+        let origin: NSPoint
+        if let preferredRect, preferredRect.width >= 40, preferredRect.height >= 40 {
+            let screenVF = NSScreen.screens.first(where: { $0.frame.intersects(preferredRect) })?.visibleFrame ?? vf
+            let x = max(screenVF.minX, min(screenVF.maxX - initialSize.width, preferredRect.midX - initialSize.width * 0.5)).rounded()
+            let y = max(screenVF.minY, min(screenVF.maxY - initialSize.height, preferredRect.midY - initialSize.height * 0.5)).rounded()
+            origin = NSPoint(x: x, y: y)
+        } else {
+            origin = NSPoint(x: (vf.midX - initialSize.width * 0.5).rounded(), y: (vf.midY - initialSize.height * 0.5).rounded())
+        }
         super.init(
             contentRect: NSRect(origin: origin, size: initialSize),
             // 纯无边框浮窗 + SetsCursorInBackground + 8 向 .activeAlways 追踪区：
@@ -1803,7 +1870,8 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self, event.keyCode == 53 else { return false }
-                if self.isKeyWindow || self.frame.contains(NSEvent.mouseLocation) {
+                let otherStandardWindowIsKey = NSApp.keyWindow != nil && NSApp.keyWindow !== self && !(NSApp.keyWindow is NSPanel)
+                if self.isKeyWindow || (!otherStandardWindowIsKey && self.frame.contains(NSEvent.mouseLocation)) {
                     self.close()
                     return true
                 }

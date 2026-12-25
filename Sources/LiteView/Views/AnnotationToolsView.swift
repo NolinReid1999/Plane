@@ -447,10 +447,8 @@ struct SwappedZoomAndUndoRedoCluster: View {
                 .allowsHitTesting(!isZoomExpanded)
                 .help("缩放（悬停展开滑块）")
                 .onHover { hovering in
-                    if hovering {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
-                            isHoveringZoom = true
-                        }
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                        isHoveringZoom = hovering
                     }
                 }
 
@@ -931,6 +929,10 @@ final class HoverMenuState: ObservableObject {
                     self.closeImmediately()
                     break
                 }
+                // 用户正按住左键拖拽内部滑块时暂缓自动收起，避免拖出弹层边界中途关闭
+                if (NSEvent.pressedMouseButtons & 0x1) != 0 {
+                    continue
+                }
                 let inTrigger = self.isMouseActuallyInsideTrigger
                 let inPopover = self.isMouseActuallyInsidePopover
                 if !inTrigger {
@@ -1076,8 +1078,11 @@ struct AnnotationAdjustmentBar: View {
     @State private var expandedStepStylePopover: StepNumberStyle? = nil
     @State private var stepPopoverRegistrationID = UUID()
 
-    /// 当选中画布上已有的标注时，调整栏自动切换到该选中对象所属的工具类别
+    /// 当正在内联编辑文字或选中画布上已有的标注时，调整栏自动切换到对应工具类别
     private var effectiveToolForAdjustmentBar: AnnotationTool {
+        if vm.editingTextNormalizedOrigin != nil {
+            return .text
+        }
         if let selected = vm.selectedAnnotation {
             switch selected.kind {
             case .arrow, .doubleArrow, .line, .curve:
@@ -1105,14 +1110,27 @@ struct AnnotationAdjustmentBar: View {
         return vm.activeAnnotationTool
     }
 
+    private var hasVisibleAdjustmentControls: Bool {
+        switch effectiveToolForAdjustmentBar {
+        case .select, .watermark, .spotlight:
+            return false
+        default:
+            return true
+        }
+    }
+
     var body: some View {
-        adjustmentContent
-            .padding(.horizontal, 10)
-            .frame(height: 38)
-            .fixedSize(horizontal: true, vertical: false)
-            .blocksWindowDrag()
-            .glassEffect(.regular, in: .capsule)
-            .id(effectiveToolForAdjustmentBar)
+        Group {
+            if hasVisibleAdjustmentControls {
+                adjustmentContent
+                    .padding(.horizontal, 10)
+                    .frame(height: 38)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .blocksWindowDrag()
+                    .glassEffect(.regular, in: .capsule)
+                    .id(effectiveToolForAdjustmentBar)
+            }
+        }
         .onAppear {
             angleText = String(format: "%.1f", vm.editState.freeRotationDegrees)
             HoverMenuCoordinator.shared.registerExtraCloseHandler(id: stepPopoverRegistrationID) {
@@ -1365,6 +1383,8 @@ struct AnnotationAdjustmentBar: View {
             case .mosaic:
                 strokeWidthGroup
                 barDivider
+                mosaicPixelScaleGroup
+                barDivider
                 mosaicTypeGroup
 
             case .crop:
@@ -1526,7 +1546,7 @@ struct AnnotationAdjustmentBar: View {
                     ForEach(presets, id: \.self) { sz in
                         let selected = Int(round(currentDisplaySize)) == Int(sz)
                         Button {
-                            vm.setStepNumberSizeRatio(sz / 1000.0)
+                            vm.setStepNumberSizeRatio(sz / 1000.0, recordUndo: true)
                             close()
                         } label: {
                             HStack {
@@ -1863,6 +1883,24 @@ struct AnnotationAdjustmentBar: View {
 
     // MARK: 马赛克控件
 
+    private var mosaicPixelScaleGroup: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "square.grid.3x3")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            NativeInlineSlider(
+                value: Binding(
+                    get: { Double(vm.mosaicPixelScaleRatio) },
+                    set: { vm.mosaicPixelScaleRatio = CGFloat($0) }
+                ),
+                range: 0.008...0.060
+            )
+            .frame(width: 58, height: 24)
+            .help("调节马赛克颗粒大小")
+        }
+    }
+
     private var mosaicTypeGroup: some View {
         HStack(spacing: 4) {
             ForEach(MosaicStyle.allCases) { style in
@@ -1920,10 +1958,15 @@ struct AnnotationAdjustmentBar: View {
             HStack(spacing: 2) {
                 ForEach(CropAspectPreset.allCases) { preset in
                     let active = vm.cropAspectPreset == preset
+                    let labelText: String = {
+                        guard vm.isCropAspectPortrait, preset.ratio != nil else { return preset.rawValue }
+                        let parts = preset.rawValue.split(separator: ":")
+                        return parts.count == 2 ? "\(parts[1]):\(parts[0])" : preset.rawValue
+                    }()
                     Button {
                         vm.setCropAspectPreset(preset)
                     } label: {
-                        Text(preset.rawValue)
+                        Text(labelText)
                             .font(.system(size: 11, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? Color.accentColor : Color.primary)
                             .padding(.horizontal, 6)
@@ -2152,6 +2195,7 @@ struct InlineAnnotationTextEditor: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
+                .blocksWindowDrag()
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
                 .position(x: clampedX, y: clampedY)
             }
@@ -2293,12 +2337,8 @@ struct AutoGrowingTextView: NSViewRepresentable {
         ]
         if text.isEmpty {
             tv.typingAttributes = nextTyping
-        } else {
-            tv.typingAttributes[.font] = font
+        } else if needsRebuild {
             tv.typingAttributes[.foregroundColor] = textColor
-            tv.typingAttributes[AnnotationRenderer.richBoldKey] = isBold
-            tv.typingAttributes[AnnotationRenderer.richItalicKey] = isItalic
-            tv.typingAttributes.removeValue(forKey: .obliqueness)
         }
         coord.recomputeSize(for: tv)
     }

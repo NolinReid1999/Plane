@@ -254,30 +254,32 @@ struct PDFStudioView: View {
     }
 
     /// 中央工具胶囊（与撤销/前进同款 38pt 胶囊与 15pt 图标规格）：插图 | 对齐方式(同行展开6种) | 页面正中 | 适配边距 | 上移一层 | 下移一层 | 删除
+    /// 当展开 6 种对齐时自适应收紧图标槽位至 27pt，确保在 1020pt 默认/最小窗宽下零溢出
     private var centerActionToolbarCapsule: some View {
         let noSelection = !state.hasSelectedImage
+        let slotW: CGFloat = isAlignExpanded ? 27 : 34
 
-        return HStack(spacing: 2) {
+        return HStack(spacing: isAlignExpanded ? 1 : 2) {
             // 1. 插图
-            centerIconBtn("photo.badge.plus", help: "插入图片（从当前文件夹多选）") {
+            centerIconBtn("photo.badge.plus", help: "插入图片（从当前文件夹多选）", width: slotW) {
                 isFolderPickerPresented = true
             }
 
             // 2. 对齐方式（点击同行展开 6 种对齐，再点收起；仅点击某对齐方式不收起）
-            HStack(spacing: 2) {
+            HStack(spacing: isAlignExpanded ? 1 : 2) {
                 Button {
                     withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                         isAlignExpanded.toggle()
                     }
                 } label: {
                     Image(systemName: "align.horizontal.left")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: isAlignExpanded ? 13.5 : 15, weight: .medium))
                         .foregroundStyle(isAlignExpanded ? Color.accentColor : Color.primary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: slotW, height: 34)
                         .background(
                             Circle()
                                 .fill(isAlignExpanded ? Color.accentColor.opacity(0.16) : Color.clear)
-                                .frame(width: 30, height: 30)
+                                .frame(width: isAlignExpanded ? 26 : 30, height: isAlignExpanded ? 26 : 30)
                         )
                         .contentShape(Rectangle())
                 }
@@ -285,53 +287,53 @@ struct PDFStudioView: View {
                 .help(isAlignExpanded ? "收起对齐方式" : "对齐方式（点击展开六种对齐）")
 
                 if isAlignExpanded {
-                    HStack(spacing: 2) {
-                        centerIconBtn("align.horizontal.left", help: "左对齐 (⌘⌥L)", disabled: noSelection) {
+                    HStack(spacing: 1) {
+                        centerIconBtn("align.horizontal.left", help: "左对齐 (⌘⌥L)", disabled: noSelection, width: 26) {
                             state.alignSelectedImage(.alignLeft)
                         }
-                        centerIconBtn("align.horizontal.center", help: "水平居中 (⌘⌥C)", disabled: noSelection) {
+                        centerIconBtn("align.horizontal.center", help: "水平居中 (⌘⌥C)", disabled: noSelection, width: 26) {
                             state.alignSelectedImage(.alignCenterHorizontal)
                         }
-                        centerIconBtn("align.horizontal.right", help: "右对齐 (⌘⌥R)", disabled: noSelection) {
+                        centerIconBtn("align.horizontal.right", help: "右对齐 (⌘⌥R)", disabled: noSelection, width: 26) {
                             state.alignSelectedImage(.alignRight)
                         }
-                        centerIconBtn("align.vertical.top", help: "顶对齐 (⌘⌥T)", disabled: noSelection) {
+                        centerIconBtn("align.vertical.top", help: "顶对齐 (⌘⌥T)", disabled: noSelection, width: 26) {
                             state.alignSelectedImage(.alignTop)
                         }
-                        centerIconBtn("align.vertical.center", help: "垂直居中 (⌘⌥M)", disabled: noSelection) {
+                        centerIconBtn("align.vertical.center", help: "垂直居中 (⌘⌥M)", disabled: noSelection, width: 26) {
                             state.alignSelectedImage(.alignCenterVertical)
                         }
-                        centerIconBtn("align.vertical.bottom", help: "底对齐 (⌘⌥B)", disabled: noSelection) {
+                        centerIconBtn("align.vertical.bottom", help: "底对齐 (⌘⌥B)", disabled: noSelection, width: 26) {
                             state.alignSelectedImage(.alignBottom)
                         }
                     }
-                    .padding(.horizontal, 3)
+                    .padding(.horizontal, 2)
                     .background(
                         Capsule(style: .continuous)
                             .fill(Color.primary.opacity(0.06))
-                            .frame(height: 30)
+                            .frame(height: 28)
                     )
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .leading)))
                 }
             }
 
             // 4. 页面正中
-            centerIconBtn("viewfinder", help: "页面正中 (⌘⌥E)", disabled: noSelection) {
+            centerIconBtn("viewfinder", help: "页面正中 (⌘⌥E)", disabled: noSelection, width: slotW) {
                 state.alignSelectedImage(.centerOnPage)
             }
 
             // 5. 适配边距
-            centerIconBtn("arrow.up.left.and.arrow.down.right", help: "适配页边距 (⌘⌥F)", disabled: noSelection) {
+            centerIconBtn("arrow.up.left.and.arrow.down.right", help: "适配页边距 (⌘⌥F)", disabled: noSelection, width: slotW) {
                 state.alignSelectedImage(.fitToMargins)
             }
 
             // 6. 上移一层
-            centerIconBtn("square.2.layers.3d.top.filled", help: "上移一层", disabled: !state.canBringSelectedForward) {
+            centerIconBtn("square.2.layers.3d.top.filled", help: "上移一层", disabled: !state.canBringSelectedForward, width: slotW) {
                 state.bringSelectedImageForward()
             }
 
             // 7. 下移一层
-            centerIconBtn("square.2.layers.3d.bottom.filled", help: "下移一层", disabled: !state.canSendSelectedBackward) {
+            centerIconBtn("square.2.layers.3d.bottom.filled", help: "下移一层", disabled: !state.canSendSelectedBackward, width: slotW) {
                 state.sendSelectedImageBackward()
             }
 
@@ -341,26 +343,26 @@ struct PDFStudioView: View {
             } label: {
                 let canDel = state.hasSelectedImage || state.selectedAnnotationID != nil
                 Image(systemName: "trash")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: isAlignExpanded ? 13.5 : 15, weight: .medium))
                     .foregroundStyle(canDel ? Color.red : Color.secondary.opacity(0.45))
-                    .frame(width: 34, height: 34)
+                    .frame(width: slotW, height: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!state.hasSelectedImage && state.selectedAnnotationID == nil)
             .help("删除选中元素 (⌫)")
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, isAlignExpanded ? 4 : 6)
         .frame(height: 38)
         .glassEffect(.regular.interactive(), in: .capsule)
     }
 
-    private func centerIconBtn(_ symbol: String, help: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+    private func centerIconBtn(_ symbol: String, help: String, disabled: Bool = false, width: CGFloat = 34, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: width < 30 ? 13.5 : 15, weight: .medium))
                 .foregroundStyle(disabled ? Color.secondary.opacity(0.42) : Color.primary)
-                .frame(width: 34, height: 34)
+                .frame(width: width, height: 34)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -659,7 +661,15 @@ struct PDFStudioView: View {
     }
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
-        if let responder = NSApp.keyWindow?.firstResponder, responder is NSTextView {
+        // 当存在弹窗/选图 Sheet/保存面板/其他窗口聚焦时绝不拦截键盘事件
+        guard !isFolderPickerPresented,
+              let keyWin = NSApp.keyWindow,
+              event.window === keyWin,
+              keyWin.attachedSheet == nil,
+              keyWin.identifier?.rawValue == "LiteViewMainWindow" else {
+            return false
+        }
+        if let responder = keyWin.firstResponder, responder is NSTextView {
             return false
         }
         let mods = event.modifierFlags.intersection([.command, .option, .shift, .control])
@@ -1190,13 +1200,17 @@ struct InAppFolderImagePickerSheet: View {
         }
     }
 
+    @State private var folderLoadGeneration: Int = 0
+
     private func switchSource(to source: PDFPickerFolderSource) {
         activeSource = source
+        folderLoadGeneration &+= 1
         switch source {
         case .currentFolder:
             if !context.folderImageEntries.isEmpty {
                 displayedEntries = context.folderImageEntries
             } else if let cur = context.currentFolderURL {
+                displayedEntries = []
                 loadImages(in: cur)
             } else {
                 displayedEntries = []
@@ -1204,15 +1218,18 @@ struct InAppFolderImagePickerSheet: View {
         case .favorites:
             displayedEntries = context.favoriteImageURLs.map { ImageCacheService.shared.makeFastStubEntry(for: $0) }
         case .captureHistory(let sub):
+            displayedEntries = []
             let target = sub ?? context.captureHistoryRootURL
             loadImages(in: target, newestFirst: true)
         case .pinnedFolder(let url), .customFolder(let url):
+            displayedEntries = []
             loadImages(in: url)
         }
     }
 
     private func loadImages(in folderURL: URL, newestFirst: Bool = false) {
         let targetSource = activeSource
+        let gen = folderLoadGeneration
         DispatchQueue.global(qos: .userInitiated).async {
             var scanned = ImageCacheService.shared.scanFolderEntriesFast(for: folderURL)
                 .filter { $0.mediaKind == .image && $0.url != nil }
@@ -1220,7 +1237,7 @@ struct InAppFolderImagePickerSheet: View {
                 scanned.sort { $0.captureDate > $1.captureDate }
             }
             DispatchQueue.main.async {
-                if self.activeSource == targetSource {
+                if self.activeSource == targetSource && self.folderLoadGeneration == gen {
                     self.displayedEntries = scanned
                 }
             }
@@ -1406,21 +1423,29 @@ private struct PDFPageThumbnailCard: View {
                         .strokeBorder(isSelected ? Color.accentColor : Color.black.opacity(0.14), lineWidth: isSelected ? 2.2 : 0.8)
                 )
                 .shadow(color: .black.opacity(isSelected ? 0.18 : 0.10), radius: 6, y: 2)
-
-                if isHovering {
-                    HStack(spacing: 3) {
-                        if pageNumber > 1 {
-                            thumbHoverActionButton(symbol: "arrow.up", help: "上移一页", action: onMoveUp)
+                .overlay(alignment: .top) {
+                    if isHovering {
+                        HStack(spacing: 3) {
+                            if pageNumber > 1 {
+                                thumbHoverActionButton(symbol: "arrow.up", help: "上移一页") {
+                                    isHovering = false
+                                    onMoveUp()
+                                }
+                            }
+                            if pageNumber < totalPages {
+                                thumbHoverActionButton(symbol: "arrow.down", help: "下移一页") {
+                                    isHovering = false
+                                    onMoveDown()
+                                }
+                            }
+                            thumbHoverActionButton(symbol: "plus.square.on.square", help: "复制此页", action: onDuplicate)
+                            if totalPages > 1 {
+                                thumbHoverActionButton(symbol: "trash", help: "删除此页", isDestructive: true, action: onDelete)
+                            }
                         }
-                        if pageNumber < totalPages {
-                            thumbHoverActionButton(symbol: "arrow.down", help: "下移一页", action: onMoveDown)
-                        }
-                        thumbHoverActionButton(symbol: "plus.square.on.square", help: "复制此页", action: onDuplicate)
-                        if totalPages > 1 {
-                            thumbHoverActionButton(symbol: "trash", help: "删除此页", isDestructive: true, action: onDelete)
-                        }
+                        .fixedSize()
+                        .padding(.top, 4)
                     }
-                    .padding(4)
                 }
             }
 
@@ -1705,9 +1730,14 @@ private struct PDFInteractivePageCanvas: View {
                             let h = max(24, normBox.height * paperSize.height + pad * 2)
                             let cx = normBox.midX * paperSize.width
                             let cy = normBox.midY * paperSize.height
+                            let hitShape = PDFAnnotationHitShape(
+                                annotation: ann,
+                                localOrigin: CGPoint(x: cx - w * 0.5, y: cy - h * 0.5),
+                                paperSize: paperSize
+                            )
                             Color.clear
                                 .frame(width: w, height: h)
-                                .contentShape(Rectangle())
+                                .contentShape(hitShape)
                                 .onTapGesture(count: 2) {
                                     if let attrs = ann.textAttributes {
                                         state.selectedImageID = nil
@@ -1862,6 +1892,60 @@ private struct PDFInteractivePageCanvas: View {
             return true
         }
     }
+}
+
+/// 标注点击命中区域形状：斜线/箭头/手绘笔迹使用沿路径加粗的精确命中带，避免其矩形包围盒误拦截下方图片点击
+private struct PDFAnnotationHitShape: Shape {
+    let annotation: AnnotationItem
+    let localOrigin: CGPoint
+    let paperSize: CGSize
+
+    func path(in rect: CGRect) -> Path {
+        func toLocal(_ norm: CGPoint) -> CGPoint {
+            CGPoint(
+                x: norm.x * paperSize.width - localOrigin.x,
+                y: norm.y * paperSize.height - localOrigin.y
+            )
+        }
+        let baseStroke = max(22, annotation.lineWidthRatio * min(paperSize.width, paperSize.height) + 14)
+        let style = StrokeStyle(lineWidth: baseStroke, lineCap: .round, lineJoin: .round)
+
+        switch annotation.kind {
+        case .arrow(let start, let end), .line(let start, let end):
+            var p = Path()
+            p.move(to: toLocal(start))
+            p.addLine(to: toLocal(end))
+            return p.strokedPath(style)
+        case .freehand(let pts), .pencil(let pts):
+            guard let first = pts.first else { return Path(rect) }
+            var p = Path()
+            p.move(to: toLocal(first))
+            for pt in pts.dropFirst() {
+                p.addLine(to: toLocal(pt))
+            }
+            if pts.count == 1 {
+                let c = toLocal(first)
+                p.addEllipse(in: CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22))
+                return p
+            }
+            return p.strokedPath(style)
+        case .mosaic(let pts, let mRect, _, _):
+            if mRect == nil, let first = pts.first {
+                var p = Path()
+                p.move(to: toLocal(first))
+                for pt in pts.dropFirst() {
+                    p.addLine(to: toLocal(pt))
+                }
+                return pts.count == 1 ? Path(rect) : p.strokedPath(style)
+            }
+            return Path(rect)
+        default:
+            return Path(rect)
+        }
+    }
+}
+
+private extension PDFInteractivePageCanvas {
 
     // MARK: - 全页标注交互手势
 
@@ -1919,7 +2003,7 @@ private struct PDFInteractivePageCanvas: View {
                     )
                 case .eraser:
                     if state.eraserMode == .stroke {
-                        if let hit = page.annotations.last(where: { $0.hitTest(normalizedPoint: cur, tolerance: 0.025, imageAspect: page.pageAspectRatio) }) {
+                        if let hit = page.annotations.last(where: { $0.isErasableBrushStroke && $0.hitTest(normalizedPoint: cur, tolerance: 0.025, imageAspect: page.pageAspectRatio) }) {
                             state.deleteAnnotation(id: hit.id)
                         }
                     } else {
@@ -1973,8 +2057,16 @@ private struct PDFInteractivePageCanvas: View {
                         height: abs(cur.y - start.y)
                     )
                     if tool == .circle {
-                        let s = max(r.width, r.height)
-                        r.size = CGSize(width: s, height: s)
+                        // 在纸张真实像素比例下保持正圆（避免 A4/16:9 页面拉出椭圆，且保持起点锚定）
+                        let pageAspect = max(0.1, page.pageAspectRatio)
+                        let pxW = abs(cur.x - start.x) * pageAspect
+                        let pxH = abs(cur.y - start.y)
+                        let side = max(pxW, pxH)
+                        let normW = side / pageAspect
+                        let normH = side
+                        let originX = cur.x >= start.x ? start.x : (start.x - normW)
+                        let originY = cur.y >= start.y ? start.y : (start.y - normH)
+                        r = CGRect(x: originX, y: originY, width: normW, height: normH)
                     }
                     let kind: AnnotationKind = {
                         switch tool {
@@ -2053,7 +2145,9 @@ private struct PDFCanvasImageItemView: View {
             if isCropping {
                 PDFInlineCropOverlay(
                     cropRect: $state.draftCropRect,
-                    containerSize: rect.size
+                    containerSize: rect.size,
+                    aspectPreset: state.cropAspectPreset,
+                    isPortrait: state.isCropAspectPortrait
                 )
             } else if isSelected {
                 Rectangle()
@@ -2068,13 +2162,17 @@ private struct PDFCanvasImageItemView: View {
         .contentShape(Rectangle())
         .allowsHitTesting(isHitTestEnabled)
         .onTapGesture {
+            state.commitInlineTextIfNeeded()
+            state.selectedAnnotationID = nil
             state.selectedImageID = item.id
         }
         .gesture(
             DragGesture(minimumDistance: 2, coordinateSpace: .named("pdfPageSpace"))
                 .onChanged { value in
                     guard !isCropping else { return }
-                    if state.selectedImageID != item.id {
+                    if state.selectedImageID != item.id || state.selectedAnnotationID != nil {
+                        state.commitInlineTextIfNeeded()
+                        state.selectedAnnotationID = nil
                         state.selectedImageID = item.id
                     }
                     if dragStartFrame == nil {
@@ -2308,6 +2406,8 @@ private struct PDFCanvasImageItemView: View {
 private struct PDFInlineCropOverlay: View {
     @Binding var cropRect: CGRect
     let containerSize: CGSize
+    var aspectPreset: CropAspectPreset = .free
+    var isPortrait: Bool = false
 
     @State private var dragStartCrop: CGRect? = nil
 
@@ -2411,7 +2511,28 @@ private struct PDFInlineCropOverlay: View {
                                 case .move:
                                     break
                                 }
-                                cropRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                                var nextRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                                if let rawRatio = aspectPreset.ratio, containerSize.width > 1, containerSize.height > 1 {
+                                    let targetRatio = isPortrait ? (1.0 / rawRatio) : rawRatio
+                                    let imgAspect = containerSize.width / containerSize.height
+                                    let normRatio = targetRatio / imgAspect
+                                    let maxAvailW: CGFloat = (corner == .tl || corner == .bl) ? start.maxX : (1.0 - start.minX)
+                                    let maxAvailH: CGFloat = (corner == .tl || corner == .tr) ? start.maxY : (1.0 - start.minY)
+                                    var w = min(maxAvailW, max(minSpan, max(nextRect.width, nextRect.height * normRatio)))
+                                    var h = w / normRatio
+                                    if h > maxAvailH {
+                                        h = maxAvailH
+                                        w = h * normRatio
+                                    }
+                                    switch corner {
+                                    case .tl: nextRect = CGRect(x: start.maxX - w, y: start.maxY - h, width: w, height: h)
+                                    case .tr: nextRect = CGRect(x: start.minX, y: start.maxY - h, width: w, height: h)
+                                    case .bl: nextRect = CGRect(x: start.maxX - w, y: start.minY, width: w, height: h)
+                                    case .br: nextRect = CGRect(x: start.minX, y: start.minY, width: w, height: h)
+                                    case .move: break
+                                    }
+                                }
+                                cropRect = nextRect
                             }
                             .onEnded { _ in dragStartCrop = nil }
                     )

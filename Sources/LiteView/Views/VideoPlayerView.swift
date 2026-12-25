@@ -118,10 +118,12 @@ final class VideoPlayerModel: ObservableObject {
                 guard let item = notification.object as? AVPlayerItem,
                       item === av.currentItem else { return }
                 if self.isLooping {
-                    av.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            self.player?.playImmediately(atRate: self.playbackRate)
+                    let expectedItem = item
+                    av.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak av] finished in
+                        guard finished else { return }
+                        Task { @MainActor [weak self, weak av] in
+                            guard let self, let av, self.player === av, av.currentItem === expectedItem, self.isLooping else { return }
+                            av.playImmediately(atRate: self.playbackRate)
                         }
                     }
                 } else {
@@ -205,6 +207,7 @@ final class VideoPlayerModel: ObservableObject {
         naturalSize = .zero
         isPlaying = false
         isBuffering = false
+        isScrubbing = false
     }
 
     func togglePlayPause() {
@@ -322,6 +325,10 @@ private struct AVPlayerLayerSurface: NSViewRepresentable {
         nsView.onNextMedia = onNextMedia
         nsView.onUserActivity = onUserActivity
         nsView.onBuildContextMenu = onBuildContextMenu
+    }
+
+    static func dismantleNSView(_ nsView: PlayerSurfaceNSView, coordinator: ()) {
+        nsView.playerLayer.player = nil
     }
 }
 
@@ -665,7 +672,14 @@ struct VideoCanvasView: View {
 
                         HStack(spacing: 4) {
                             Button {
-                                playerModel.isMuted.toggle()
+                                if playerModel.isMuted || playerModel.volume <= 0.01 {
+                                    if playerModel.volume <= 0.01 {
+                                        playerModel.volume = 0.5
+                                    }
+                                    playerModel.isMuted = false
+                                } else {
+                                    playerModel.isMuted = true
+                                }
                             } label: {
                                 Image(systemName: playerModel.isMuted || playerModel.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                     .font(.system(size: 12.5, weight: .medium))

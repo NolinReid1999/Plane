@@ -1,4 +1,4 @@
-# Plane（定界）开发与 AI 快速接手指南（v1.0.0）
+# Plane（定界）开发与 AI 快速接手指南（v1.3.1）
 
 > **目的**：帮助在另一台 Mac 上接手的开发者或 AI 助手以最小 Token 成本与时间准确理解代码结构、关键设计约束与打包发布流程，避免重复踩坑或引入回归。
 
@@ -6,17 +6,17 @@
 
 ## 1. 环境与技术栈
 
-- **应用名称**：全局显示 `Plane`；仅在设置 → 关于信息页显示 `Plane - 定界`；版本号格式 `1.0.0`（不附带 build 号括号）。
+- **应用名称**：全局显示 `Plane`；仅在设置 → 关于信息页显示 `Plane - 定界`；版本号格式 `1.3.1`（不附带 build 号括号）。
 - **官网与更新预留**：在 `Sources/LiteView/Views/SettingsWindowView.swift` 中的 `PlaneReleaseConfig` 填入 `officialWebsiteURLString` 与 `updateFeedURLString` 即可自动在「软件更新」页启用官网链接与更新源。
 - **平台与 SDK**：macOS 26.0+（`LSMinimumSystemVersion = 26.0`，开发与验证环境为 macOS 27.3 `arm64` / Xcode macOS 27.2 SDK），启用原生 Liquid Glass（`UIDesignRequiresCompatibility = false`）。
 - **语言与构建**：SwiftPM（`swift-tools-version: 6.0`，target `Plane` 使用 `.swiftLanguageMode(.v5)`，源码目录仍位于 `Sources/LiteView`）+ 同步维护的 `LiteView.xcodeproj`（`PRODUCT_NAME = Plane`）。
 - **依赖**：**零第三方依赖**，全部基于系统框架（`SwiftUI`、`AppKit`、`CoreGraphics`、`CoreImage`、`CoreText`、`AVFoundation`、`ScreenCaptureKit`、`Photos`、`Vision`、`UniformTypeIdentifiers`）。
-- **Bundle ID**：`com.nolin.Plane`（当前版本 `1.0.0`，`CFBundleVersion = 1`）。
+- **Bundle ID**：`com.nolin.Plane`（当前版本 `1.3.1`，`CFBundleVersion = 1.3.1`）。
 - **默认语言**：中文简体 UI（`CFBundleDevelopmentRegion = zh_CN`）。
 
 ---
 
-## 2. 目录与全量源码索引（29 个 Swift 文件，~59.4K 行）
+## 2. 目录与全量源码索引（32 个 Swift 文件，~70.4K 行）
 
 定位功能或 Bug 时，直接按模块直达对应文件，无需全仓盲搜：
 
@@ -34,14 +34,17 @@
 | `Views/AnnotationToolsView.swift` | 2,682 | 标注工具栏、箭头/图形原地展开二级弹窗、整数像素颜色选择器、字体/字号/加粗/斜体设置 |
 | `Views/AdvancedEditPanelView.swift` | 3,736 | 高级编辑面板（调色、滤镜、裁剪旋转、拼图入口、导出） |
 | `Views/SettingsWindowView.swift` | 3,743 | 独立设置窗口（通用、菜单栏定制含“收起横向缩略图”、快捷键、截图/录屏、保存路径、关于页） |
-| `Views/VideoPlayerView.swift` | 764 | 主窗口视频预览播放器与控制条 |
+| `Views/PDFStudioView.swift` | 4,341 | 高级 PDF 多页排版与打印工作台视图（纸张/背景色、三向智能吸附、6 向对齐、页面排序、全页标注与单图精修） |
+| `Views/OnboardingWindowView.swift` | 731 | 首次启动引导与权限配置窗口 |
+| `Views/VideoPlayerView.swift` | 778 | 主窗口视频预览播放器与控制条 |
 
 ### 状态管理、模型与渲染管线
 | 文件 | 行数 | 职责 |
 |---|---:|---|
 | `ViewModels/AppViewModel.swift` | 5,287 | 全局主状态机：文件夹/相册/捕获历史加载、`currentGridCollectionKey`、网格滚动记忆、撤销/恢复栈、`releaseHeavyMemoryForBackground()` 后台低内存释放 |
 | `Models/EditModels.swift` | 1,951 | 标注元素模型、裁剪/调色参数、颜色预设、文字样式模型 |
-| `Models/CollageEngine.swift` | 452 | 多图拼图布局与合成渲染引擎 |
+| `Models/CollageEngine.swift` | 473 | 多图拼图布局与合成渲染引擎 |
+| `Models/PDFStudioState.swift` | 2,575 | 高级 PDF 文档状态机、多页排版模型、撤销栈与 PDF 压缩/去元数据导出器 |
 | `Services/ImagePipeline.swift` | 3,308 | 原图解码/缩略图缓存、CoreImage 滤镜与调色、标注离线烧录、CoreText 斜体剪切变换（`CTFontCreateCopyWithAttributes`） |
 
 ### 截图、录屏、钉图与菜单栏（`Sources/LiteView/Capture/`）
@@ -130,13 +133,13 @@
 # 快速语法/编译检查（Debug）
 swift build
 
-# 编译并打包可直接运行的 Release 版 App（输出到 dist/LiteView.app）
+# 编译并打包可直接运行的 Release 版 App（输出到 dist/Plane.app）
 ./scripts/build_app.sh
 
 # 启动验证
-open dist/LiteView.app
+open dist/Plane.app
 ```
-> 也可以使用 Xcode 打开 `LiteView.xcodeproj` 进行断点调试（Target：`LiteView`，macOS 26.0+）。
+> 也可以使用 Xcode 打开 `LiteView.xcodeproj` 进行断点调试（Target：`LiteView`，`PRODUCT_NAME = Plane`，macOS 26.0+）。
 
 ### 4.2 新增文件或资源时的同步清单
 - **新增 Swift 文件**：放入 `Sources/LiteView/<模块>/` 后，SwiftPM 会自动扫描；**请同步在 `LiteView.xcodeproj/project.pbxproj` 中注册**，保持 Xcode 工程可用。
@@ -153,18 +156,18 @@ swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resource
 
 ### 4.4 发布新版本 DMG
 ```bash
-# 示例：发布 1.0.1（自动更新 Resources/Info.plist 的 CFBundleShortVersionString，编译签名并生成 dist/LiteView-1.0.1.dmg）
-./scripts/build_dmg.sh 1.0.1
+# 示例：发布 1.3.1（自动更新 Resources/Info.plist 的 CFBundleShortVersionString，编译签名并生成 dist/Plane-1.3.1.dmg）
+./scripts/build_dmg.sh 1.3.1
 
 # 若需使用正式开发者证书签名而非 ad-hoc：
-CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/build_dmg.sh 1.0.1
+CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./scripts/build_dmg.sh 1.3.1
 ```
 产物特性：
-- 卷宗名 `LiteView <version>`，带自定义应用卷宗图标。
+- 卷宗名 `Plane <version>`，带自定义应用卷宗图标。
 - 窗口大小 `640×428`（内容区 `640×400`），关闭侧边栏/工具栏/状态栏/路径栏，Retina 背景带版本号与安装箭头。
-- 挂载后仅可见 `LiteView.app` 与 `Applications` 快捷方式，所有辅助文件隐藏。
+- 挂载后仅可见 `Plane.app` 与 `Applications` 快捷方式，所有辅助文件隐藏。
 - 脚本结束前自动运行 `codesign --verify --deep --strict` 与 `hdiutil verify`。
 
 ### 4.5 常用排障提示
-- **修改权限或重新签名后截图/录屏黑屏**：ad-hoc 签名更换二进制哈希会导致 TCC 缓存失效，可执行 `tccutil reset ScreenCapture com.nolin.LiteView` 后在系统设置重新勾选。
+- **修改权限或重新签名后截图/录屏黑屏**：ad-hoc 签名更换二进制哈希会导致 TCC 缓存失效，可执行 `tccutil reset ScreenCapture com.nolin.Plane` 后在系统设置重新勾选。
 - **保持仓库轻量**：`.build/`、`dist/`、`.swiftpm/`、`*.dmg` 均已加入 `.gitignore`，切勿把编译产物提交到 Git。

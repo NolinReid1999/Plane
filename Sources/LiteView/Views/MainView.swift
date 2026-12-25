@@ -61,6 +61,7 @@ struct MainView: View {
     @State private var imageDisplayRectInView: CGRect = .zero
     @State private var isEditingTitle: Bool = false
     @State private var draftTitleText: String = ""
+    @State private var isLivePhotoClickLocked: Bool = false
 
     /// 顶栏边距加一倍：12pt；底栏保持 10pt
     private let topEdgeMargin: CGFloat = 12
@@ -198,8 +199,7 @@ struct MainView: View {
         }
         .onAppear {
             CaptureWorkflowCoordinator.shared.onOpenCaptureSettings = {
-                SettingsNavigationState.shared.selectedTab = .capture
-                NSApp.activate(ignoringOtherApps: true)
+                SettingsWindowConfigurator.prepareForOpen(tab: .capture)
                 openSettings()
             }
         }
@@ -211,6 +211,16 @@ struct MainView: View {
             isHoveringPinButton = false
             isHoveringTitleCard = false
             isEditingTitle = false
+            isLivePhotoClickLocked = false
+            vm.isComparingOriginal = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if vm.isComparingOriginal {
+                vm.isComparingOriginal = false
+            }
+            if let vs = vm.videoEditorState, vs.isComparingOriginal {
+                vs.isComparingOriginal = false
+            }
         }
         .onChange(of: vm.isGridMode) { _, grid in
             if grid {
@@ -246,8 +256,18 @@ struct MainView: View {
             if active {
                 isEditingTitle = false
                 vm.isInfoExpanded = false
+                isHoveringVideoHUDZone = false
                 isHoveringBottomBar = false
                 isHoveringPinButton = false
+            }
+        }
+        .onChange(of: vm.currentEntry?.id) { _, _ in
+            isLivePhotoClickLocked = false
+        }
+        .onChange(of: vm.isUserDraggingZoomSlider) { _, dragging in
+            if dragging && vm.isPlayingLivePhoto {
+                isLivePhotoClickLocked = false
+                vm.isPlayingLivePhoto = false
             }
         }
         .onChange(of: vm.entries.count) { _, count in
@@ -275,24 +295,27 @@ struct MainView: View {
             }
         }
         .contextMenu {
-            Button("打开图片或文件夹... (⌘O)") {
-                vm.openPanel()
-            }
-            Button("加载内置演示相册") {
-                vm.loadDemoGallery()
-            }
-            Divider()
-            Button("适应窗口大小") {
-                vm.fitRequestToken += 1
-            }
-            Button("实际像素大小 (1:1)") {
-                vm.actualSizeRequestToken += 1
-            }
-            Divider()
-            Button(vm.isCurrentVideo ? "视频设置..." : "图片设置...") {
-                SettingsNavigationState.shared.selectedTab = .media; SettingsNavigationState.shared.mediaPane = vm.isCurrentVideo ? .video : .image
-                NSApp.activate(ignoringOtherApps: true)
-                openSettings()
+            if !vm.isPDFStudioMode {
+                Button("打开图片或文件夹... (⌘O)") {
+                    vm.openPanel()
+                }
+                Button("加载内置演示相册") {
+                    vm.loadDemoGallery()
+                }
+                if !vm.isGridMode && !vm.isCurrentVideo {
+                    Divider()
+                    Button("适应窗口大小") {
+                        vm.fitRequestToken += 1
+                    }
+                    Button("实际像素大小 (1:1)") {
+                        vm.actualSizeRequestToken += 1
+                    }
+                }
+                Divider()
+                Button(vm.isCurrentVideo ? "视频设置..." : "图片设置...") {
+                    SettingsWindowConfigurator.prepareForOpen(tab: .media, mediaPane: vm.isCurrentVideo ? .video : .image)
+                    openSettings()
+                }
             }
         }
     }
@@ -442,7 +465,7 @@ struct MainView: View {
                         InlineAnnotationTextEditor(vm: vm, imageDisplayRect: imageDisplayRectInView)
                     }
 
-                    // 系统「照片」图库实况照片原生播放与 Apple Photos 风格「实况」徽标（悬停或点击即可流畅播放动态与声音）
+                    // 系统「照片」图库实况照片原生播放与 Apple Photos 风格「实况」徽标（悬停预览、点击锁定播放）
                     if !vm.isGridMode,
                        !vm.isAnnotationMode,
                        !vm.isAdvancedEditMode,
@@ -451,23 +474,26 @@ struct MainView: View {
                        vm.currentEntry?.isLivePhoto == true {
                         if let livePhoto = vm.currentLivePhoto,
                            vm.isPlayingLivePhoto,
+                           !vm.isUserDraggingZoomSlider,
                            imageDisplayRectInView.width > 10,
                            imageDisplayRectInView.height > 10 {
                             NativeLivePhotoOverlayView(
                                 livePhoto: livePhoto,
-                                isPlaying: $vm.isPlayingLivePhoto
+                                isPlaying: $vm.isPlayingLivePhoto,
+                                onPlaybackFinished: { isLivePhotoClickLocked = false }
                             )
                             .frame(width: imageDisplayRectInView.width, height: imageDisplayRectInView.height)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .position(x: imageDisplayRectInView.midX, y: imageDisplayRectInView.midY)
+                            .ignoresSafeArea()
                             .allowsHitTesting(false)
                         }
 
                         if imageDisplayRectInView.width > 60, imageDisplayRectInView.height > 60 {
+                            let clampedX = max(56, min(contentAreaWidth - 56, imageDisplayRectInView.minX + 46))
+                            let clampedY = max(68, min(viewSize.height - 40, imageDisplayRectInView.minY + 24))
                             livePhotoBadgePill
-                                .position(
-                                    x: imageDisplayRectInView.minX + 46,
-                                    y: max(68, imageDisplayRectInView.minY + 24)
-                                )
+                                .position(x: clampedX, y: clampedY)
                         }
                     }
                 }
@@ -565,6 +591,7 @@ struct MainView: View {
                                                 .buttonStyle(.plain)
                                             }
                                             .frame(width: 34, height: 34)
+                                            .blocksWindowDrag()
                                             .glassEffect(.regular.interactive(), in: .circle)
                                             .help(vm.isBottomBarPinned ? "取消固定底部预览栏" : "固定底部预览栏")
                                             .opacity(isHoveringPinButton ? 1.0 : 0.0)
@@ -609,6 +636,7 @@ struct MainView: View {
                                 .buttonStyle(.plain)
                             }
                             .frame(width: 34, height: 34)
+                            .blocksWindowDrag()
                             .glassEffect(.regular.interactive(), in: .circle)
                             .help(vm.recentlyDeletedItems.count > 1 ? "恢复刚刚删除的 \(vm.recentlyDeletedItems.count) 张图片" : "恢复刚刚删除的图片")
                         }
@@ -687,7 +715,7 @@ struct MainView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help(vm.swapSaveAndDoneBehavior ? "保存（直接覆盖本图并退出，不可撤销）" : "保存（原图与编辑副本同存当前目录并退出）")
+                            .help(vm.isCollageMode ? "保存拼图（在当前目录生成新拼图文件）" : (vm.swapSaveAndDoneBehavior ? "保存（直接覆盖本图并退出，不可撤销）" : "保存（原图与编辑副本同存当前目录并退出）"))
 
                             Button {
                                 vm.executeDoneButton()
@@ -699,7 +727,7 @@ struct MainView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help(vm.swapSaveAndDoneBehavior ? "完成（生成编辑副本并退出）" : "完成（覆盖保存至本图并退出，不可撤销）")
+                            .help(vm.isCollageMode ? "完成（保存拼图并退出拼图模式）" : (vm.swapSaveAndDoneBehavior ? "完成（生成编辑副本并退出）" : "完成（覆盖保存至本图并退出，不可撤销）"))
                         }
                         .padding(.horizontal, 6)
                         .frame(height: 38)
@@ -1244,11 +1272,12 @@ struct MainView: View {
                     Button(action: vm.onTapFavoriteButton) {
                         Image(systemName: vm.isCurrentFavorite ? "heart.fill" : "heart")
                             .font(.system(size: 16.5, weight: .medium))
-                            .foregroundStyle(vm.isCurrentFavorite ? Color.pink : Color.primary)
+                            .foregroundStyle(vm.currentEntry == nil ? Color.secondary : (vm.isCurrentFavorite ? Color.pink : Color.primary))
                             .frame(width: 36, height: 34)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(vm.currentEntry == nil)
                     .help("收藏")
 
                     if !vm.isCurrentVideo {
@@ -1332,11 +1361,12 @@ struct MainView: View {
                     } label: {
                         Image(systemName: "pencil.tip.crop.circle")
                             .font(.system(size: 16.5, weight: .medium))
-                            .foregroundStyle(Color.primary)
+                            .foregroundStyle(vm.hasImage ? Color.primary : Color.secondary)
                             .frame(width: 38, height: 38)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(!vm.hasImage)
                     .frame(width: 38, height: 38)
                     .glassEffect(.regular.interactive(), in: .circle)
                     .help("标注")
@@ -1449,8 +1479,7 @@ struct MainView: View {
         case .loadDemoGallery:
             vm.loadDemoGallery()
         case .openImageSettings:
-            SettingsNavigationState.shared.selectedTab = .media; SettingsNavigationState.shared.mediaPane = .image
-            NSApp.activate(ignoringOtherApps: true)
+            SettingsWindowConfigurator.prepareForOpen(tab: .media, mediaPane: .image)
             openSettings()
         }
     }
@@ -1562,7 +1591,13 @@ struct MainView: View {
         let isReady = vm.currentLivePhoto != nil
         return Button {
             guard isReady else { return }
-            vm.isPlayingLivePhoto.toggle()
+            if isLivePhotoClickLocked {
+                isLivePhotoClickLocked = false
+                vm.isPlayingLivePhoto = false
+            } else {
+                isLivePhotoClickLocked = true
+                vm.isPlayingLivePhoto = true
+            }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: vm.isPlayingLivePhoto ? "livephoto.play" : "livephoto")
@@ -1585,11 +1620,11 @@ struct MainView: View {
                 if !vm.isPlayingLivePhoto {
                     vm.isPlayingLivePhoto = true
                 }
-            } else if vm.isPlayingLivePhoto {
+            } else if vm.isPlayingLivePhoto && !isLivePhotoClickLocked {
                 vm.isPlayingLivePhoto = false
             }
         }
-        .help(isReady ? "悬停或点击播放实况照片" : "正在加载实况照片…")
+        .help(isReady ? "悬停预览或点击播放实况照片" : "正在加载实况照片…")
     }
 }
 
@@ -1620,15 +1655,16 @@ private final class BadgeHiddenLivePhotoView: PHLivePhotoView {
 private struct NativeLivePhotoOverlayView: NSViewRepresentable {
     let livePhoto: PHLivePhoto
     @Binding var isPlaying: Bool
+    var onPlaybackFinished: () -> Void = {}
 
     func makeNSView(context: Context) -> PHLivePhotoView {
         let view = BadgeHiddenLivePhotoView(frame: .zero)
         view.contentMode = .aspectFit
         view.isMuted = false
         view.delegate = context.coordinator
+        view.livePhoto = livePhoto
         view.livePhotoBadgeView?.isHidden = true
         view.livePhotoBadgeView?.alphaValue = 0
-        view.livePhoto = livePhoto
         if isPlaying {
             context.coordinator.hasStartedPlayback = true
             view.startPlayback(with: .full)
@@ -1638,12 +1674,12 @@ private struct NativeLivePhotoOverlayView: NSViewRepresentable {
 
     func updateNSView(_ nsView: PHLivePhotoView, context: Context) {
         context.coordinator.parent = self
-        nsView.livePhotoBadgeView?.isHidden = true
-        nsView.livePhotoBadgeView?.alphaValue = 0
         if nsView.livePhoto !== livePhoto {
             nsView.livePhoto = livePhoto
             context.coordinator.hasStartedPlayback = false
         }
+        nsView.livePhotoBadgeView?.isHidden = true
+        nsView.livePhotoBadgeView?.alphaValue = 0
         if isPlaying {
             if !context.coordinator.hasStartedPlayback {
                 context.coordinator.hasStartedPlayback = true
@@ -1681,6 +1717,7 @@ private struct NativeLivePhotoOverlayView: NSViewRepresentable {
         func livePhotoView(_ livePhotoView: PHLivePhotoView, didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
             hasStartedPlayback = false
             DispatchQueue.main.async {
+                self.parent.onPlaybackFinished()
                 if self.parent.isPlaying {
                     self.parent.isPlaying = false
                 }
@@ -2004,17 +2041,24 @@ private struct FilmstripThumbnailImage: View {
     }
 
     private func loadThumb() {
-        let currentEntry = entry
-        DispatchQueue.global(qos: .userInitiated).async {
-            let loaded = ImageCacheService.shared.loadThumbnail(for: currentEntry)
+        let targetEntry = entry
+        let targetID = targetEntry.id
+        ImageCacheService.shared.thumbLoadQueue.addOperation {
+            let loaded = ImageCacheService.shared.loadThumbnail(for: targetEntry)
             DispatchQueue.main.async {
-                self.thumb = loaded
+                if self.entry.id == targetID {
+                    self.thumb = loaded
+                }
             }
         }
     }
 }
 
 // MARK: - 10. 原生风格红绿灯按钮（无液态玻璃边框）
+
+private final class WeakHostWindowBox: ObservableObject {
+    weak var window: NSWindow?
+}
 
 private struct TrafficLightsWindowTracker: NSViewRepresentable {
     let onWindow: (NSWindow) -> Void
@@ -2036,10 +2080,10 @@ private struct TrafficLightsWindowTracker: NSViewRepresentable {
 
 private struct TrafficLightsView: View {
     @State private var isHoveringGroup: Bool = false
-    @State private var hostWindow: NSWindow? = nil
+    @StateObject private var hostBox = WeakHostWindowBox()
 
     private func resolvedHostWindow() -> NSWindow? {
-        if let hostWindow { return hostWindow }
+        if let w = hostBox.window { return w }
         if let key = NSApp.keyWindow, key.identifier?.rawValue == "LiteViewMainWindow" {
             return key
         }
@@ -2064,21 +2108,39 @@ private struct TrafficLightsView: View {
                 action: { resolvedHostWindow()?.toggleFullScreen(nil) }
             )
             .contextMenu {
-                Button("移至屏幕左半边") { NativeWindowTilingHelper.performTile(.leftHalf) }
-                Button("移至屏幕右半边") { NativeWindowTilingHelper.performTile(.rightHalf) }
-                Button("移至屏幕上半边") { NativeWindowTilingHelper.performTile(.topHalf) }
-                Button("移至屏幕下半边") { NativeWindowTilingHelper.performTile(.bottomHalf) }
+                Button("移至屏幕左半边") {
+                    resolvedHostWindow()?.makeKeyAndOrderFront(nil)
+                    NativeWindowTilingHelper.performTile(.leftHalf)
+                }
+                Button("移至屏幕右半边") {
+                    resolvedHostWindow()?.makeKeyAndOrderFront(nil)
+                    NativeWindowTilingHelper.performTile(.rightHalf)
+                }
+                Button("移至屏幕上半边") {
+                    resolvedHostWindow()?.makeKeyAndOrderFront(nil)
+                    NativeWindowTilingHelper.performTile(.topHalf)
+                }
+                Button("移至屏幕下半边") {
+                    resolvedHostWindow()?.makeKeyAndOrderFront(nil)
+                    NativeWindowTilingHelper.performTile(.bottomHalf)
+                }
                 Divider()
-                Button("全窗口吸附填充") { NativeWindowTilingHelper.performTile(.fill) }
-                Button("居中窗口") { NativeWindowTilingHelper.performTile(.center) }
+                Button("全窗口吸附填充") {
+                    resolvedHostWindow()?.makeKeyAndOrderFront(nil)
+                    NativeWindowTilingHelper.performTile(.fill)
+                }
+                Button("居中窗口") {
+                    resolvedHostWindow()?.makeKeyAndOrderFront(nil)
+                    NativeWindowTilingHelper.performTile(.center)
+                }
                 Divider()
                 Button("进入全屏幕") { resolvedHostWindow()?.toggleFullScreen(nil) }
             }
         }
         .background(
             TrafficLightsWindowTracker { win in
-                if hostWindow !== win {
-                    hostWindow = win
+                if hostBox.window !== win {
+                    hostBox.window = win
                 }
             }
         )

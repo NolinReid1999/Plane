@@ -5,7 +5,7 @@
   <p>专为桌面原生打造的超低内存全能视觉工作台：极速看图 · 快速标注 · 全能截录 · 专业精修 · 基础视频编辑 · 高级 PDF · 自由拼图</p>
 
   <p>
-    <img src="https://img.shields.io/badge/version-V1.3-0A6CFF?style=flat-square" alt="Version V1.3" />
+    <img src="https://img.shields.io/badge/version-V1.3.1-0A6CFF?style=flat-square" alt="Version V1.3.1" />
     <img src="https://img.shields.io/badge/macOS-26.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 26.0+" />
     <img src="https://img.shields.io/badge/Windows%2011-V1.3%20Preview-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 11 V1.3 Preview" />
     <img src="https://img.shields.io/badge/Swift-Native%20SwiftUI%20%2F%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
@@ -115,7 +115,7 @@
 
 | 平台 | 状态 | 下载渠道 |
 |---|---|---|
-| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.3` | [直接下载（.dmg）](https://nolinreid1999.github.io/Plane/download.html?platform=mac) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
+| **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.3.1` | [直接下载（.dmg）](https://nolinreid1999.github.io/Plane/download.html?platform=mac) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
 | **Windows 11**（WinUI 3 / Win2D 原生） | 🧪 已上线 `V1.3 预览版`（Microsoft Store 审核中） | [直接下载（.exe 预览版）](https://nolinreid1999.github.io/Plane/download.html?platform=win) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) · Microsoft Store（审核中） |
 
 > 提示：「直接下载」链接会自动解析 GitHub Releases 中最新的 macOS `.dmg` 与 Windows `.exe` 安装包，无需关心文件名或版本号变更。
@@ -123,6 +123,17 @@
 ---
 
 ## 更新日志
+
+### V1.3.1（2026-12-25）
+- **界面与交互全量细节修复**：
+  - 修复高级 PDF 顶部展开 6 向对齐菜单时的工具栏宽度挤压、左侧页面缩略图四按钮居中对齐与换位悬停残留，并打通导出「去除元数据」开关。
+  - 完善实况照片（Live Photo）角标边界安全夹紧与「悬停播放 / 点击锁定播放」交互，拖动缩放滑块时自动暂停。
+  - 补齐快速标注马赛克「颗粒度」滑块与内联文本属性条展示，隐藏无参数工具的空玻璃胶囊。
+- **核心模块稳定性与边界修复**：
+  - 修复高级 PDF 斜线/箭头/笔迹命中区遮挡下方图片、切换页面/撤销前未提交内联文本、复制页面复用标注 UUID 及丢失抠图缓存等问题。
+  - 修复视频编辑器分割片段重做重复、运镜/变速拖拽越界、BGM 与副轨起播不同步及关闭时副轨资源释放问题。
+  - 修复截图导出目标与源路径相同时的覆盖风险、延时截图按 `ESC` 取消、截图标注钉图位置漂移、浮窗拖拽与滑动手势冲突，以及录屏进行中菜单栏快捷音视频开关防误触。
+- **工程与资源整理**：补齐 Xcode 工程文件注册，清理仓库中已弃用的历史截图与旧文档，后台常驻内存保持超低水位。
 
 ### V1.3（2026-12-22）
 - **macOS & Windows 双端上线**：
@@ -166,8 +177,8 @@
 # 1. 构建并签名 Release 版 Plane.app（输出到 dist/Plane.app）
 ./scripts/build_app.sh
 
-# 2. 打包正式版 DMG 安装包（例：输出到 ~/Desktop/Plane-1.3.dmg）
-./scripts/build_dmg.sh 1.3 ~/Desktop
+# 2. 打包正式版 DMG 安装包（例：输出到 ~/Desktop/Plane-1.3.1.dmg）
+./scripts/build_dmg.sh 1.3.1 ~/Desktop
 
 # 3. 更换主图标原图后重新生成 AppIcon.icns 与菜单栏灰度模板图标
 swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resources
@@ -181,7 +192,7 @@ swift scripts/build_icons.swift Resources/IconSource/AppIcon_Master.png Resource
 ├── LiteView.xcodeproj/           # Xcode 工程
 ├── Sources/LiteView/             # 原生 Swift / SwiftUI / AppKit 核心源码
 ├── Resources/
-│   ├── Info.plist                # 版本号（1.3）、权限声明与支持文件类型
+│   ├── Info.plist                # 版本号（1.3.1）、权限声明与支持文件类型
 │   ├── AppIcon.icns              # macOS HIG 图标包
 │   ├── MenuBarIconTemplate.png   # 菜单栏单色模板图标
 │   └── IconSource/               # 1024×1024 图标母图

@@ -60,6 +60,9 @@ final class ImageCacheService {
         return q
     }()
 
+    private let formatterLock = NSLock()
+    private let photosCacheLock = NSLock()
+
     private let dateFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "zh_CN")
@@ -80,9 +83,38 @@ final class ImageCacheService {
         return bf
     }()
 
+    private func formatDate(_ date: Date) -> String {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return dateFormatter.string(from: date)
+    }
+
+    private func parseDisplayDate(_ str: String) -> Date? {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return dateFormatter.date(from: str)
+    }
+
+    private func parseExifDate(_ str: String) -> Date? {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return exifFormatter.date(from: str)
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return byteFormatter.string(fromByteCount: bytes)
+    }
+
     private init() {
         imageCache.countLimit = 1
         thumbCache.countLimit = 64
+    }
+
+    /// 仅释放大图解码缓存（不影响多窗口下的网格缩略图队列）
+    func clearImageDecodeCacheOnly() {
+        imageCache.removeAllObjects()
     }
 
     /// 释放全部全尺寸图片与解码缓存，实现极低内存常驻后台
@@ -90,7 +122,9 @@ final class ImageCacheService {
         thumbLoadQueue.cancelAllOperations()
         imageCache.removeAllObjects()
         thumbCache.removeAllObjects()
+        photosCacheLock.lock()
         cachedPhotosLibraryEntries.removeAll()
+        photosCacheLock.unlock()
         LiteViewMemoryReclaimer.reclaimNow()
     }
 
@@ -140,9 +174,9 @@ final class ImageCacheService {
         let extBadge = std.pathExtension.uppercased().isEmpty ? (isVid ? "VID" : "IMG") : std.pathExtension.uppercased()
         let res = try? std.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
         let date = res?.creationDate ?? res?.contentModificationDate ?? Date.distantPast
-        let dateText = date > Date.distantPast ? dateFormatter.string(from: date) : ""
+        let dateText = date > Date.distantPast ? formatDate(date) : ""
         let bytes = Int64(res?.fileSize ?? 0)
-        let sizeText = bytes > 0 ? byteFormatter.string(fromByteCount: bytes) : "—"
+        let sizeText = bytes > 0 ? formatBytes(bytes) : "—"
 
         return PhotoEntry(
             id: std.path,
@@ -222,26 +256,40 @@ final class ImageCacheService {
         var durationSeconds: Double? = nil
 
         if isVid {
+            final class VideoMetaBox: @unchecked Sendable {
+                let lock = NSLock()
+                var durationSeconds: Double?
+                var width: Int = 0
+                var height: Int = 0
+                var aspect: CGFloat = 16.0 / 9.0
+                var lensAndExposure: String = "无曝光参数"
+            }
+            let box = VideoMetaBox()
             let asset = AVURLAsset(url: std)
             let sema = DispatchSemaphore(value: 0)
             Task.detached(priority: .utility) {
+                var dSec: Double?
+                var w = 0
+                var h = 0
+                var asp: CGFloat = 16.0 / 9.0
+                var lens = "无曝光参数"
                 if let durTime = try? await asset.load(.duration) {
                     let dur = CMTimeGetSeconds(durTime)
                     if dur.isFinite && dur > 0 {
-                        durationSeconds = dur
+                        dSec = dur
                     }
                 }
                 if let track = (try? await asset.loadTracks(withMediaType: .video))?.first {
                     let natSize = (try? await track.load(.naturalSize)) ?? .zero
                     let prefTransform = (try? await track.load(.preferredTransform)) ?? .identity
                     let nat = natSize.applying(prefTransform)
-                    width = Int(abs(round(nat.width)))
-                    height = Int(abs(round(nat.height)))
-                    if width > 0 && height > 0 {
-                        aspect = CGFloat(width) / CGFloat(height)
+                    w = Int(abs(round(nat.width)))
+                    h = Int(abs(round(nat.height)))
+                    if w > 0 && h > 0 {
+                        asp = CGFloat(w) / CGFloat(h)
                     }
                     let fps = (try? await track.load(.nominalFrameRate)) ?? 0
-                    let durStr = durationSeconds.map { d -> String in
+                    let durStr = dSec.map { d -> String in
                         let tot = Int(round(d))
                         return String(format: "%d:%02d", tot / 60, tot % 60)
                     } ?? ""
@@ -249,12 +297,26 @@ final class ImageCacheService {
                     if !durStr.isEmpty { infoParts.append("时长 \(durStr)") }
                     if fps > 1 { infoParts.append(String(format: "%.0f fps", fps)) }
                     if !infoParts.isEmpty {
-                        lensAndExposure = infoParts.joined(separator: "  ·  ")
+                        lens = infoParts.joined(separator: "  ·  ")
                     }
                 }
+                box.lock.lock()
+                box.durationSeconds = dSec
+                box.width = w
+                box.height = h
+                box.aspect = asp
+                box.lensAndExposure = lens
+                box.lock.unlock()
                 sema.signal()
             }
             _ = sema.wait(timeout: .now() + 2.0)
+            box.lock.lock()
+            durationSeconds = box.durationSeconds
+            width = box.width
+            height = box.height
+            aspect = box.aspect
+            lensAndExposure = box.lensAndExposure
+            box.lock.unlock()
         } else if let source = CGImageSourceCreateWithURL(std as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let props = CGImageSourceCopyPropertiesAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) as? [CFString: Any] {
             let rawW = (props[kCGImagePropertyPixelWidth] as? Int) ?? 0
@@ -288,9 +350,9 @@ final class ImageCacheService {
 
             if let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
                 if let rawDate = exif[kCGImagePropertyExifDateTimeOriginal] as? String,
-                   let parsed = exifFormatter.date(from: rawDate) {
+                   let parsed = parseExifDate(rawDate) {
                     resolvedDate = parsed
-                    dateText = dateFormatter.string(from: parsed)
+                    dateText = formatDate(parsed)
                 }
 
                 var parts: [String] = []
@@ -322,7 +384,7 @@ final class ImageCacheService {
         if dateText.isEmpty {
             if let date = res?.creationDate ?? res?.contentModificationDate {
                 resolvedDate = date
-                dateText = dateFormatter.string(from: date)
+                dateText = formatDate(date)
             } else {
                 dateText = "未知日期"
             }
@@ -331,7 +393,7 @@ final class ImageCacheService {
         let fileBytes = Int64(res?.fileSize ?? 0)
         let fileSizeText: String
         if fileBytes > 0 {
-            fileSizeText = byteFormatter.string(fromByteCount: fileBytes)
+            fileSizeText = formatBytes(fileBytes)
         } else {
             fileSizeText = "—"
         }
@@ -448,7 +510,7 @@ final class ImageCacheService {
         return specs.enumerated().map { idx, item in
             let (title, dateStr, fmt, w, h, sizeStr, cam, lens, palette) = item
             let mp = Double(w * h) / 1_000_000.0
-            let parsedDate = dateFormatter.date(from: dateStr) ?? Date().addingTimeInterval(TimeInterval(-idx * 86400))
+            let parsedDate = parseDisplayDate(dateStr) ?? Date().addingTimeInterval(TimeInterval(-idx * 86400))
             let approxBytes = Int64((Double(idx) + 2.4) * 1_048_576)
             return PhotoEntry(
                 id: "demo_\(idx)",
@@ -562,25 +624,39 @@ final class ImageCacheService {
 
         return autoreleasepool { () -> NSImage? in
             if entry.mediaKind == .video, let url = entry.url {
+                final class ThumbBox: @unchecked Sendable {
+                    let lock = NSLock()
+                    var cgImage: CGImage?
+                }
+                let box = ThumbBox()
                 let asset = AVURLAsset(url: url)
                 let gen = AVAssetImageGenerator(asset: asset)
                 gen.appliesPreferredTrackTransform = true
                 gen.maximumSize = CGSize(width: maxPixelSize * 1.5, height: maxPixelSize * 1.5)
                 let time = CMTime(seconds: 0.2, preferredTimescale: 600)
                 let sema = DispatchSemaphore(value: 0)
-                var capturedCG: CGImage?
                 gen.generateCGImageAsynchronously(for: time) { img, _, _ in
-                    capturedCG = img
+                    box.lock.lock()
+                    box.cgImage = img
+                    box.lock.unlock()
                     sema.signal()
                 }
                 _ = sema.wait(timeout: .now() + 2.0)
+                box.lock.lock()
+                var capturedCG = box.cgImage
+                box.lock.unlock()
                 if capturedCG == nil {
                     let zeroSema = DispatchSemaphore(value: 0)
                     gen.generateCGImageAsynchronously(for: .zero) { img, _, _ in
-                        capturedCG = img
+                        box.lock.lock()
+                        box.cgImage = img
+                        box.lock.unlock()
                         zeroSema.signal()
                     }
                     _ = zeroSema.wait(timeout: .now() + 1.5)
+                    box.lock.lock()
+                    capturedCG = box.cgImage
+                    box.lock.unlock()
                 }
                 if let cgThumb = capturedCG {
                     let nsImage = NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))
@@ -628,7 +704,9 @@ final class ImageCacheService {
 
     func fetchSystemPhotosLibraryEntries(limit: Int = 5000, completion: @escaping (PHAuthorizationStatus, [PhotoEntry]) -> Void) {
         // 1. 如果已有内存缓存，立即返回缓存实现 0ms 极速秒开，并在后台静默对比变更，无变化时不重复刷新避免界面闪烁
+        photosCacheLock.lock()
         let previousCache = cachedPhotosLibraryEntries
+        photosCacheLock.unlock()
         let servedFromCache = !previousCache.isEmpty
         if servedFromCache {
             completion(.authorized, previousCache)
@@ -651,7 +729,9 @@ final class ImageCacheService {
                     || entries.count != previousCache.count
                     || entries.first?.id != previousCache.first?.id
                     || entries.last?.id != previousCache.last?.id
+                self.photosCacheLock.lock()
                 self.cachedPhotosLibraryEntries = entries
+                self.photosCacheLock.unlock()
                 if changed {
                     DispatchQueue.main.async {
                         completion(.authorized, entries)
@@ -686,7 +766,7 @@ final class ImageCacheService {
         let rawFilename = (asset.value(forKey: "filename") as? String) ?? "IMG_\(asset.localIdentifier.prefix(8)).JPG"
         let extBadge = URL(fileURLWithPath: rawFilename).pathExtension.uppercased()
         let date = asset.creationDate ?? asset.modificationDate ?? Date.distantPast
-        let dateText = date > Date.distantPast ? dateFormatter.string(from: date) : "未知日期"
+        let dateText = date > Date.distantPast ? formatDate(date) : "未知日期"
         let w = asset.pixelWidth
         let h = asset.pixelHeight
         let mp = Double(w * h) / 1_000_000.0
@@ -854,34 +934,41 @@ final class ImageCacheService {
 
     // MARK: - Apple 原生实况照片（PHLivePhoto）加载与取消
 
-    @discardableResult
+    /// 异步加载 PHLivePhoto（避免主线程同步 fetchAssets 阻塞，并回传是否降级与真实 requestID 以支持精准取消）
     func loadLivePhoto(
         for entry: PhotoEntry,
         targetSize: CGSize = CGSize(width: 1920, height: 1920),
-        completion: @escaping @Sendable (PHLivePhoto?) -> Void
-    ) -> PHImageRequestID? {
+        onRequestCreated: @escaping @Sendable (PHImageRequestID) -> Void = { _ in },
+        completion: @escaping @Sendable (PHLivePhoto?, Bool) -> Void
+    ) {
         guard entry.isLivePhoto, let localID = entry.phAssetLocalIdentifier else {
-            DispatchQueue.main.async { completion(nil) }
-            return nil
+            DispatchQueue.main.async { completion(nil, true) }
+            return
         }
-        let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
-        guard let asset = assets.firstObject else {
-            DispatchQueue.main.async { completion(nil) }
-            return nil
-        }
-        let opts = PHLivePhotoRequestOptions()
-        opts.deliveryMode = .highQualityFormat
-        opts.isNetworkAccessAllowed = true
-        return PHImageManager.default().requestLivePhoto(
-            for: asset,
-            targetSize: targetSize,
-            contentMode: .aspectFit,
-            options: opts
-        ) { livePhoto, info in
-            let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-            if isDegraded && livePhoto == nil { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
+            guard let asset = assets.firstObject else {
+                DispatchQueue.main.async { completion(nil, true) }
+                return
+            }
+            let opts = PHLivePhotoRequestOptions()
+            opts.deliveryMode = .highQualityFormat
+            opts.isNetworkAccessAllowed = true
+            let reqID = PHImageManager.default().requestLivePhoto(
+                for: asset,
+                targetSize: targetSize,
+                contentMode: .aspectFit,
+                options: opts
+            ) { livePhoto, info in
+                if (info?[PHImageCancelledKey] as? Bool) == true { return }
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if isDegraded && livePhoto == nil { return }
+                DispatchQueue.main.async {
+                    completion(livePhoto, !isDegraded)
+                }
+            }
             DispatchQueue.main.async {
-                completion(livePhoto)
+                onRequestCreated(reqID)
             }
         }
     }
@@ -891,6 +978,22 @@ final class ImageCacheService {
     }
 
     // MARK: - 原生拖拽导出（本地文件 / 系统「照片」图库 / 内存图像均支持直接拖到桌面、访达或其他 App）
+
+    private static let dragTempDir: URL = {
+        FileManager.default.temporaryDirectory.appendingPathComponent("PlaneDragExports", isDirectory: true)
+    }()
+
+    /// 清理超过 30 分钟的旧拖拽临时文件，防止 /tmp 无限累积
+    static func pruneOldDragTempFiles() {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: dragTempDir, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles) else { return }
+        let cutoff = Date().addingTimeInterval(-1800)
+        for u in urls {
+            if let d = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, d < cutoff {
+                try? fm.removeItem(at: u)
+            }
+        }
+    }
 
     func exportEntryData(for entry: PhotoEntry, fallbackCGImage: CGImage? = nil) -> (data: Data, fileName: String, utType: UTType)? {
         if let url = entry.url, let data = try? Data(contentsOf: url) {
@@ -915,25 +1018,26 @@ final class ImageCacheService {
                     let ut = outUTI.flatMap { UTType($0) } ?? .jpeg
                     let preferredExt = ut.preferredFilenameExtension ?? "jpg"
                     let baseTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let fileName: String
-                    if baseTitle.isEmpty {
-                        fileName = "Photo.\(preferredExt)"
-                    } else if (baseTitle as NSString).pathExtension.isEmpty {
-                        fileName = "\(baseTitle).\(preferredExt)"
-                    } else {
-                        fileName = baseTitle
-                    }
+                    let stem = baseTitle.isEmpty ? "Photo" : (baseTitle as NSString).deletingPathExtension
+                    let currentExt = (baseTitle as NSString).pathExtension.lowercased()
+                    // 确保导出文件名扩展名与真实二进制 UTI 匹配，杜绝把 HEIC 写成 .jpg 或把 PNG 写成 .HEIC
+                    let validExts = Set(ut.tags[.filenameExtension]?.map { $0.lowercased() } ?? [preferredExt.lowercased()])
+                    let finalExt = (!currentExt.isEmpty && validExts.contains(currentExt)) ? currentExt : preferredExt
+                    let fileName = "\(stem.isEmpty ? "Photo" : stem).\(finalExt)"
                     return (outData, fileName, ut)
                 }
             }
         }
-        if let cg = fallbackCGImage {
+        let resolvedCG: CGImage? = fallbackCGImage ?? entry.demoPalette.flatMap {
+            renderDemoCGImage(entry: entry, palette: $0, maxEdge: 1200)
+        }
+        if let cg = resolvedCG {
             let mutable = NSMutableData()
             if let dest = CGImageDestinationCreateWithData(mutable, UTType.png.identifier as CFString, 1, nil) {
                 CGImageDestinationAddImage(dest, cg, nil)
                 if CGImageDestinationFinalize(dest) {
                     let clean = entry.title.isEmpty ? "Plane_Image" : (entry.title as NSString).deletingPathExtension
-                    return (mutable as Data, "\(clean).png", .png)
+                    return (mutable as Data, "\(clean.isEmpty ? "Plane_Image" : clean).png", .png)
                 }
             }
         }
@@ -947,15 +1051,18 @@ final class ImageCacheService {
             return provider
         }
         let provider = NSItemProvider()
+        let isDemo = (entry.phAssetLocalIdentifier == nil && entry.url == nil)
         let ext = (entry.title as NSString).pathExtension
-        let targetType = UTType(filenameExtension: ext) ?? (entry.mediaKind == .video ? .mpeg4Movie : .jpeg)
-        provider.suggestedName = (entry.title as NSString).deletingPathExtension
+        let targetType: UTType = isDemo ? .png : (UTType(filenameExtension: ext) ?? (entry.mediaKind == .video ? .mpeg4Movie : .jpeg))
+        let stem = (entry.title as NSString).deletingPathExtension
+        provider.suggestedName = stem.isEmpty ? "Plane_Image" : stem
         provider.registerFileRepresentation(forTypeIdentifier: targetType.identifier, fileOptions: [], visibility: .all) { completion in
             DispatchQueue.global(qos: .userInitiated).async {
+                ImageCacheService.pruneOldDragTempFiles()
                 if let exported = ImageCacheService.shared.exportEntryData(for: entry, fallbackCGImage: fallbackCGImage) {
-                    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("PlaneDragExports", isDirectory: true)
-                    try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-                    let dst = tmpDir.appendingPathComponent("\(UUID().uuidString.prefix(6))_\(exported.fileName)")
+                    let uniqueSubdir = ImageCacheService.dragTempDir.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                    try? FileManager.default.createDirectory(at: uniqueSubdir, withIntermediateDirectories: true)
+                    let dst = uniqueSubdir.appendingPathComponent(exported.fileName)
                     do {
                         try exported.data.write(to: dst, options: .atomic)
                         completion(dst, false, nil)
@@ -974,24 +1081,59 @@ final class ImageCacheService {
 }
 
 /// 用于单图画布将系统「照片」图库资源或内存图片直接拖出到桌面/访达/第三方 App 的原生 FilePromise 代理
+/// 自持有至异步写入完成（防止 NSDraggingSession 结束瞬间释放弱引用 delegate 导致拖放失败）
 final class PlanePhotoFilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
+    private static let activeLock = NSLock()
+    private static var retainedDelegates: [ObjectIdentifier: PlanePhotoFilePromiseDelegate] = [:]
+
     private let entry: PhotoEntry
     private let fallbackCGImage: CGImage?
     private let resolvedFileName: String
+    private let resolvedUTType: UTType
     private let workQueue = OperationQueue()
 
     init(entry: PhotoEntry, fallbackCGImage: CGImage?) {
         self.entry = entry
         self.fallbackCGImage = fallbackCGImage
-        let ext = (entry.title as NSString).pathExtension
-        if !entry.title.isEmpty && !ext.isEmpty {
-            self.resolvedFileName = entry.title
+        let isDemoOrMemory = (entry.url == nil && entry.phAssetLocalIdentifier == nil)
+        if isDemoOrMemory {
+            let base = entry.title.isEmpty ? "Plane_Image" : (entry.title as NSString).deletingPathExtension
+            self.resolvedFileName = "\(base.isEmpty ? "Plane_Image" : base).png"
+            self.resolvedUTType = .png
         } else {
-            let base = entry.title.isEmpty ? "Plane_Photo" : entry.title
-            self.resolvedFileName = "\(base).jpg"
+            let ext = (entry.title as NSString).pathExtension
+            if !entry.title.isEmpty && !ext.isEmpty {
+                self.resolvedFileName = entry.title
+                self.resolvedUTType = UTType(filenameExtension: ext) ?? .jpeg
+            } else {
+                let base = entry.title.isEmpty ? "Plane_Photo" : entry.title
+                self.resolvedFileName = "\(base).jpg"
+                self.resolvedUTType = .jpeg
+            }
         }
         super.init()
         workQueue.maxConcurrentOperationCount = 1
+    }
+
+    var preferredFileTypeIdentifier: String { resolvedUTType.identifier }
+
+    func retainUntilDelivery() {
+        let key = ObjectIdentifier(self)
+        Self.activeLock.lock()
+        Self.retainedDelegates[key] = self
+        Self.activeLock.unlock()
+        // 兜底 60 秒后自动释放（例如用户拖拽取消未落入任何接收目标时）
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60.0) { [weak self] in
+            guard let self else { return }
+            self.releaseSelf()
+        }
+    }
+
+    private func releaseSelf() {
+        let key = ObjectIdentifier(self)
+        Self.activeLock.lock()
+        Self.retainedDelegates.removeValue(forKey: key)
+        Self.activeLock.unlock()
     }
 
     func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
@@ -999,8 +1141,24 @@ final class PlanePhotoFilePromiseDelegate: NSObject, NSFilePromiseProviderDelega
     }
 
     func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
+        defer { releaseSelf() }
         if let exported = ImageCacheService.shared.exportEntryData(for: entry, fallbackCGImage: fallbackCGImage) {
             do {
+                let targetExt = url.pathExtension.lowercased()
+                let exportedExt = (exported.fileName as NSString).pathExtension.lowercased()
+                if !targetExt.isEmpty, targetExt != exportedExt,
+                   let cg = fallbackCGImage ?? (CGImageSourceCreateWithData(exported.data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }),
+                   let targetUT = UTType(filenameExtension: targetExt) {
+                    let mutable = NSMutableData()
+                    if let dest = CGImageDestinationCreateWithData(mutable, targetUT.identifier as CFString, 1, nil) {
+                        CGImageDestinationAddImage(dest, cg, nil)
+                        if CGImageDestinationFinalize(dest) {
+                            try (mutable as Data).write(to: url, options: .atomic)
+                            completionHandler(nil)
+                            return
+                        }
+                    }
+                }
                 try exported.data.write(to: url, options: .atomic)
                 completionHandler(nil)
             } catch {
@@ -1018,9 +1176,12 @@ final class PlanePhotoFilePromiseDelegate: NSObject, NSFilePromiseProviderDelega
 
 final class ImagePipelineRenderer {
     static let shared = ImagePipelineRenderer()
+    private let contextLock = NSLock()
     private var _context: CIContext?
 
     private var context: CIContext {
+        contextLock.lock()
+        defer { contextLock.unlock() }
         if let existing = _context {
             return existing
         }
@@ -1038,8 +1199,11 @@ final class ImagePipelineRenderer {
 
     /// 后台常驻时释放 GPU / CIContext 中间缓存以压低内存占用
     func clearCaches() {
-        _context?.clearCaches()
+        contextLock.lock()
+        let old = _context
         _context = nil
+        contextLock.unlock()
+        old?.clearCaches()
         LiteViewMemoryReclaimer.reclaimNow()
     }
 

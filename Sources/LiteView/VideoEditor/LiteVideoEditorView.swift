@@ -157,8 +157,9 @@ struct LiteVideoEditorView: View {
                                 }
                             }
                             .overlay {
-                                // 如果当前在运镜面板且选中手动运镜，支持直接在画面点击/拖拽焦距点
+                                // 如果当前在运镜面板且选中手动运镜（且未处于画面编辑面板），支持直接在画面点击/拖拽焦距点
                                 if !comparing,
+                                   !state.isPictureEditPanelActive,
                                    state.activeTab == .zoom,
                                    let seg = state.selectedZoomSegment,
                                    seg.zoomType == .manual || !state.hasMouseTrackingData {
@@ -228,15 +229,26 @@ struct LiteVideoEditorView: View {
         return (opacity, blur, offsetX, scale)
     }
 
+    @State private var cachedGIFImage: NSImage? = nil
+    @State private var cachedGIFURL: URL? = nil
+    @State private var hostWindowID: ObjectIdentifier? = nil
+
     @ViewBuilder
     private func gifPreview(size: CGSize) -> some View {
-        if let nsImage = NSImage(contentsOf: state.sourceURL) {
+        let resolvedImage: NSImage? = (cachedGIFURL == state.sourceURL) ? cachedGIFImage : nil
+        if let nsImage = resolvedImage {
             GIFAnimatedPreviewRepresentable(image: nsImage)
                 .frame(width: max(40, size.width), height: max(40, size.height))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         } else {
             Text("GIF 预览加载中...")
                 .foregroundStyle(.secondary)
+                .onAppear {
+                    if cachedGIFURL != state.sourceURL {
+                        cachedGIFURL = state.sourceURL
+                        cachedGIFImage = NSImage(contentsOf: state.sourceURL)
+                    }
+                }
         }
     }
 
@@ -436,10 +448,11 @@ struct LiteVideoEditorView: View {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard !state.isExporting else { return event }
             guard let evWin = event.window,
+                  evWin === NSApp.keyWindow,
                   !(evWin is NSPanel),
                   evWin.attachedSheet == nil,
-                  evWin.identifier?.rawValue != "LiteViewSettingsWindow",
-                  evWin.title != "设置" else {
+                  evWin.identifier?.rawValue == "LiteViewMainWindow",
+                  (AppWindowRegistry.shared.viewModel(for: evWin)?.videoEditorState === state) else {
                 return event
             }
             if evWin.firstResponder is NSTextView || evWin.firstResponder is NSTextField {

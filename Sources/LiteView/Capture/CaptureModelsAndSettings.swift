@@ -1569,7 +1569,7 @@ final class CapturePreferences: ObservableObject {
 
     @Published var launchAtLogin: Bool {
         didSet {
-            UserDefaults.standard.set(launchAtLogin, forKey: Keys.launchAtLogin)
+            guard oldValue != launchAtLogin else { return }
             if #available(macOS 13.0, *) {
                 do {
                     if launchAtLogin {
@@ -1581,9 +1581,17 @@ final class CapturePreferences: ObservableObject {
                             try SMAppService.mainApp.unregister()
                         }
                     }
+                    UserDefaults.standard.set(launchAtLogin, forKey: Keys.launchAtLogin)
                 } catch {
                     print("Plane: SMAppService toggle error: \(error)")
+                    let actual = (SMAppService.mainApp.status == .enabled)
+                    if launchAtLogin != actual {
+                        launchAtLogin = actual
+                    }
+                    UserDefaults.standard.set(actual, forKey: Keys.launchAtLogin)
                 }
+            } else {
+                UserDefaults.standard.set(launchAtLogin, forKey: Keys.launchAtLogin)
             }
         }
     }
@@ -2210,6 +2218,9 @@ final class CapturePreferences: ObservableObject {
         screenshotAnnotateShowQuickAccessOnDone = true
         screenshotAnnotateCopyOnDone = true
         globalHotkeysEnabled = true
+        UserDefaults.standard.removeObject(forKey: Keys.afterCaptureActions)
+        afterCaptureActions = [:]
+        loadAfterCaptureMatrix()
     }
 
     // MARK: - After Capture Matrix Logic
@@ -2588,9 +2599,9 @@ enum CapturePermissionHelper {
         alert.alertStyle = .informational
         alert.messageText = "需要「输入监控 / 辅助功能」权限以显示按键 HUD"
         alert.informativeText = """
-        录屏时要在所有应用中实时显示键盘按键 HUD，需要授权 LiteView 监听全局键盘输入。
+        录屏时要在所有应用中实时显示键盘按键 HUD，需要授权 Plane 监听全局键盘输入。
 
-        请在打开的「系统设置 → 隐私与安全性」中勾选 LiteView（若列表已有旧勾选，请先关闭再重新勾选或删掉重加）。
+        请在打开的「系统设置 → 隐私与安全性」中勾选 Plane（若列表已有旧勾选，请先关闭再重新勾选或删掉重加）。
         """
         alert.addButton(withTitle: "打开输入监控设置")
         alert.addButton(withTitle: "打开辅助功能设置")

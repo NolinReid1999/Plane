@@ -244,16 +244,18 @@ final class CaptureWorkflowCoordinator: ObservableObject {
         delayTask?.cancel()
         closeDelayHUD()
         let delay = max(1, seconds)
+        installDelayCancelEscMonitor()
         delayTask = Task { @MainActor [weak self] in
             guard let self else { return }
             for sec in stride(from: delay, through: 1, by: -1) {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { self.closeDelayHUD(); return }
                 self.showDelayHUD(secondsRemaining: sec)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
             self.closeDelayHUD()
             guard !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !Task.isCancelled else { return }
             self.startAreaScreenshot()
         }
     }
@@ -268,16 +270,18 @@ final class CaptureWorkflowCoordinator: ObservableObject {
             return
         }
 
+        installDelayCancelEscMonitor()
         delayTask = Task { @MainActor [weak self] in
             guard let self else { return }
             for sec in stride(from: delay, through: 1, by: -1) {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { self.closeDelayHUD(); return }
                 self.showDelayHUD(secondsRemaining: sec)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
             self.closeDelayHUD()
             guard !Task.isCancelled else { return }
             try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
             self.performFullscreenCaptureNow()
         }
     }
@@ -694,7 +698,8 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                     cgImage: finalCG,
                     fileURL: savedURL,
                     scaleFactor: scale,
-                    sourceEntryID: nil
+                    sourceEntryID: nil,
+                    preferredRect: finalRect
                 )
                 DispatchQueue.main.async {
                     QuickAccessManager.shared.ensurePinnedWindowsOnTopAndCursorsReady()
@@ -702,10 +707,10 @@ final class CaptureWorkflowCoordinator: ObservableObject {
             case .copy(let finalCG, let scale, let finalRect):
                 prefs.saveLastAreaRect(finalRect)
                 prefs.playShutterSoundIfEnabled()
-                let tmpURL = prefs.makeOutputURL(kind: .screenshot, ext: prefs.imageFormat.fileExtension)
+                let dummyURL = FileManager.default.temporaryDirectory.appendingPathComponent("PlaneCopy.\(prefs.imageFormat.fileExtension)")
                 NativeCaptureEngine.copyScreenshotToPasteboard(
                     cgImage: finalCG,
-                    fileURL: tmpURL,
+                    fileURL: dummyURL,
                     format: prefs.imageFormat,
                     scaleFactor: scale,
                     policy: .imageOnly,
@@ -720,12 +725,22 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                 panel.directoryURL = prefs.exportDirectoryURL
                 panel.nameFieldStringValue = CaptureOutputNaming.resolveBaseName(template: prefs.screenshotFileNameTemplate, kind: .screenshot) + "." + fmt.fileExtension
                 panel.canCreateDirectories = true
+                let prevPolicy = NSApp.activationPolicy()
+                if prevPolicy != .regular {
+                    NSApp.setActivationPolicy(.regular)
+                }
                 NSApp.activate(ignoringOtherApps: true)
-                if panel.runModal() == .OK, let dest = panel.url {
+                let resp = panel.runModal()
+                if prevPolicy != .regular {
+                    LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows()
+                }
+                if resp == .OK, let dest = panel.url {
+                    let ext = dest.pathExtension.lowercased()
+                    let chosenFmt: CaptureImageFormat = (ext == "jpg" || ext == "jpeg") ? .jpeg : ((ext == "heic" || ext == "heif") ? .heic : ((ext == "png") ? .png : fmt))
                     let ok = NativeCaptureEngine.writeImageFile(
                         finalCG,
                         to: dest,
-                        format: fmt,
+                        format: chosenFmt,
                         scaleFactor: scale,
                         lossyQuality: prefs.jpegQuality
                     )
@@ -751,45 +766,48 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                 prefs.playShutterSoundIfEnabled()
 
                 let shouldCopy = prefs.screenshotAnnotateCopyOnDone
-                if shouldCopy {
-                    NativeCaptureEngine.copyScreenshotToPasteboard(
-                        cgImage: finalCG,
-                        fileURL: fileURL,
-                        format: fmt,
-                        scaleFactor: scale,
-                        policy: prefs.clipboardPolicy,
-                        lossyQuality: prefs.jpegQuality
-                    )
-                }
-
+                let copyPolicy = prefs.clipboardPolicy
+                let showQuickAccess = prefs.screenshotAnnotateShowQuickAccessOnDone
                 let q = prefs.jpegQuality
-                DispatchQueue.global(qos: .userInitiated).async {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                     _ = NativeCaptureEngine.writeImageFile(finalCG, to: fileURL, format: fmt, scaleFactor: scale, lossyQuality: q)
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if shouldCopy {
+                            NativeCaptureEngine.copyScreenshotToPasteboard(
+                                cgImage: finalCG,
+                                fileURL: fileURL,
+                                format: fmt,
+                                scaleFactor: scale,
+                                policy: copyPolicy,
+                                lossyQuality: q
+                            )
+                        }
+                        prefs.recordCaptureHistoryURL(fileURL)
+                        if showQuickAccess {
+                            let colorSpaceLabel = (finalCG.colorSpace?.name as String?) ?? "Display P3"
+                            let record = CaptureRecord(
+                                id: UUID(),
+                                kind: .screenshot,
+                                url: fileURL,
+                                thumbnailCGImage: finalCG,
+                                fullCGImage: finalCG,
+                                pixelWidth: finalCG.width,
+                                pixelHeight: finalCG.height,
+                                scaleFactor: scale,
+                                durationSeconds: nil,
+                                colorSpaceName: colorSpaceLabel,
+                                capturedAt: Date()
+                            )
+                            QuickAccessManager.shared.presentCapture(record)
+                        }
+                        self.appViewModel?.showToast(
+                            shouldCopy
+                                ? "已保存并复制「\(fileURL.lastPathComponent)」"
+                                : "已保存「\(fileURL.lastPathComponent)」"
+                        )
+                    }
                 }
-                prefs.recordCaptureHistoryURL(fileURL)
-
-                if prefs.screenshotAnnotateShowQuickAccessOnDone {
-                    let colorSpaceLabel = (finalCG.colorSpace?.name as String?) ?? "Display P3"
-                    let record = CaptureRecord(
-                        id: UUID(),
-                        kind: .screenshot,
-                        url: fileURL,
-                        thumbnailCGImage: finalCG,
-                        fullCGImage: finalCG,
-                        pixelWidth: finalCG.width,
-                        pixelHeight: finalCG.height,
-                        scaleFactor: scale,
-                        durationSeconds: nil,
-                        colorSpaceName: colorSpaceLabel,
-                        capturedAt: Date()
-                    )
-                    QuickAccessManager.shared.presentCapture(record)
-                }
-                self.appViewModel?.showToast(
-                    shouldCopy
-                        ? "已保存并复制「\(fileURL.lastPathComponent)」"
-                        : "已保存「\(fileURL.lastPathComponent)」"
-                )
             }
         }
     }
@@ -857,20 +875,15 @@ final class CaptureWorkflowCoordinator: ObservableObject {
 
         prefs.playShutterSoundIfEnabled()
 
-        if prefs.isAfterCaptureEnabled(.copyFile, for: .screenshot) {
-            NativeCaptureEngine.copyScreenshotToPasteboard(
-                cgImage: image,
-                fileURL: fileURL,
-                format: format,
-                scaleFactor: scaleFactor,
-                policy: prefs.clipboardPolicy,
-                lossyQuality: prefs.jpegQuality
-            )
-        }
-
-        // Write full-clarity file synchronously/rapidly on utility queue
+        let shouldCopy = prefs.isAfterCaptureEnabled(.copyFile, for: .screenshot)
+        let copyPolicy = prefs.clipboardPolicy
+        let shouldShowQuickAccess = prefs.isAfterCaptureEnabled(.showQuickAccess, for: .screenshot)
+        let shouldOpenAnnotate = prefs.isAfterCaptureEnabled(.openAnnotate, for: .screenshot)
         let jpegQual = prefs.jpegQuality
-        DispatchQueue.global(qos: .userInitiated).async {
+        let compactPreview = QuickAccessManager.downsampleCGImage(image, maxPixelSize: 480)
+
+        // 先确保落盘完成再写入 .fileAndImage 剪贴板并弹出快览，彻底避免快览点击打开/钉图/OCR/复制读到空文件
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             autoreleasepool {
                 _ = NativeCaptureEngine.writeImageFile(
                     image,
@@ -880,34 +893,40 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                     lossyQuality: jpegQual
                 )
             }
-            LiteViewMemoryReclaimer.reclaimNow()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if shouldCopy {
+                    NativeCaptureEngine.copyScreenshotToPasteboard(
+                        cgImage: image,
+                        fileURL: fileURL,
+                        format: format,
+                        scaleFactor: scaleFactor,
+                        policy: copyPolicy,
+                        lossyQuality: jpegQual
+                    )
+                }
+                let record = CaptureRecord(
+                    id: UUID(),
+                    kind: kind,
+                    url: fileURL,
+                    thumbnailCGImage: compactPreview,
+                    fullCGImage: shouldOpenAnnotate ? image : nil,
+                    pixelWidth: image.width,
+                    pixelHeight: image.height,
+                    scaleFactor: scaleFactor,
+                    durationSeconds: nil,
+                    colorSpaceName: colorSpaceLabel,
+                    capturedAt: Date()
+                )
+                if shouldShowQuickAccess {
+                    QuickAccessManager.shared.presentCapture(record)
+                }
+                if shouldOpenAnnotate {
+                    self.openRecordInMainWindow(record)
+                }
                 LiteViewMemoryReclaimer.reclaimNow()
             }
         }
-
-        let shouldOpenAnnotate = prefs.isAfterCaptureEnabled(.openAnnotate, for: .screenshot)
-        let compactPreview = QuickAccessManager.downsampleCGImage(image, maxPixelSize: 480)
-        let record = CaptureRecord(
-            id: UUID(),
-            kind: kind,
-            url: fileURL,
-            thumbnailCGImage: compactPreview,
-            fullCGImage: shouldOpenAnnotate ? image : nil,
-            pixelWidth: image.width,
-            pixelHeight: image.height,
-            scaleFactor: scaleFactor,
-            durationSeconds: nil,
-            colorSpaceName: colorSpaceLabel,
-            capturedAt: Date()
-        )
-        if prefs.isAfterCaptureEnabled(.showQuickAccess, for: .screenshot) {
-            QuickAccessManager.shared.presentCapture(record)
-        }
-        if shouldOpenAnnotate {
-            openRecordInMainWindow(record)
-        }
-        LiteViewMemoryReclaimer.reclaimNow()
     }
 
     func openRecordInMainWindow(_ record: CaptureRecord, enterAnnotation: Bool = false) {
@@ -929,15 +948,28 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                 appViewModel?.enterAnnotationMode()
                 appViewModel?.collapseSidebarForFloatingOpen()
             }
+        } else if enterAnnotation {
+            // 异步解码完整 CGImage 后再精确进入标注模式，彻底取代脆弱的 120ms 硬编码延时
+            let targetURL = record.url
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                let loadedCG: CGImage? = {
+                    guard let src = CGImageSourceCreateWithURL(targetURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+                    return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
+                }()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if let cg = loadedCG {
+                        self.appViewModel?.openCapturedScreenshot(cgImage: cg, url: targetURL)
+                        self.appViewModel?.enterAnnotationMode()
+                    } else {
+                        self.appViewModel?.open(url: targetURL)
+                    }
+                    self.appViewModel?.collapseSidebarForFloatingOpen()
+                }
+            }
         } else {
             appViewModel?.open(url: record.url)
             appViewModel?.collapseSidebarForFloatingOpen()
-            if enterAnnotation {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                    self?.appViewModel?.enterAnnotationMode()
-                    self?.appViewModel?.collapseSidebarForFloatingOpen()
-                }
-            }
         }
     }
 
@@ -957,10 +989,32 @@ final class CaptureWorkflowCoordinator: ObservableObject {
             appViewModel?.collapseSidebarForFloatingOpen()
             onOpenMainWindow?()
             appViewModel?.enterCollageMode(withURLs: panel.urls)
+        } else {
+            LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows()
         }
     }
 
     // MARK: - Delay HUD
+
+    private var delayCancelEscMonitor: Any?
+
+    private func installDelayCancelEscMonitor() {
+        removeDelayCancelEscMonitor()
+        delayCancelEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return }
+            Task { @MainActor [weak self] in
+                self?.delayTask?.cancel()
+                self?.closeDelayHUD()
+            }
+        }
+    }
+
+    private func removeDelayCancelEscMonitor() {
+        if let m = delayCancelEscMonitor {
+            NSEvent.removeMonitor(m)
+            delayCancelEscMonitor = nil
+        }
+    }
 
     private func showDelayHUD(secondsRemaining: Int) {
         if delayHUDPanel == nil {
@@ -1001,6 +1055,7 @@ final class CaptureWorkflowCoordinator: ObservableObject {
     }
 
     private func closeDelayHUD() {
+        removeDelayCancelEscMonitor()
         delayHUDPanel?.close()
         delayHUDPanel = nil
     }
@@ -1543,7 +1598,7 @@ struct MenuBarControlPopoverView: View {
                         }
                     }
 
-                    // 录屏下方快捷开关行：与上方一排录屏按钮左右齐平，波纹与麦克风互换位置
+                    // 录屏下方快捷开关行：与上方一排录屏按钮左右齐平，波纹与麦克风互换位置（录屏进行中置灰禁用防止无效切换）
                     HStack(spacing: 7) {
                         recordingTogglePill(title: "系统声", icon: "speaker.wave.2.fill", isOn: $prefs.recordingSystemAudio)
                         recordingTogglePill(title: "波纹", icon: "cursorarrow.click.2", isOn: $prefs.recordingHighlightClicks)
@@ -1551,6 +1606,8 @@ struct MenuBarControlPopoverView: View {
                         recordingTogglePill(title: "麦克风", icon: "mic.fill", isOn: $prefs.recordingMicrophone)
                     }
                     .frame(maxWidth: .infinity)
+                    .disabled(recording.isActive)
+                    .opacity(recording.isActive ? 0.48 : 1.0)
                 }
             }
 

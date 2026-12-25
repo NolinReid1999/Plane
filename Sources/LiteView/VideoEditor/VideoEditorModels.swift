@@ -1191,6 +1191,7 @@ enum EditorAction: Equatable {
     case updateClip(old: TimelineClip, new: TimelineClip)
     case moveClip(id: UUID, fromIndex: Int, toIndex: Int)
     case splitClip(original: TimelineClip, index: Int, first: TimelineClip, second: TimelineClip)
+    case mergeSplitClip(original: TimelineClip, index: Int, first: TimelineClip, second: TimelineClip)
     case addTransition(segment: VideoTransitionSegment)
     case removeTransition(segment: VideoTransitionSegment)
     case updateTransition(old: VideoTransitionSegment, new: VideoTransitionSegment)

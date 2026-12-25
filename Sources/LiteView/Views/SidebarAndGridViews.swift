@@ -68,7 +68,10 @@ struct AppSidebarView: View {
                                 ) {
                                     vm.videoPlayer.pause()
                                     vm.selectedEntryIDs.removeAll()
+                                    vm.selectedEntryOrder.removeAll()
                                     vm.isMultiSelectMode = false
+                                    vm.isCollageSelectionMode = false
+                                    vm.isPDFSelectionMode = false
                                     vm.isInfoExpanded = false
                                     NotificationCenter.default.post(name: Notification.Name("LiteViewCancelTitleEdit"), object: nil)
                                     vm.sidebarSelection = .favorites
@@ -77,13 +80,13 @@ struct AppSidebarView: View {
                             }
                         }
 
-                        // 2. 照片（独立分区）
-                        if vm.isPhotosSidebarVisible {
-                            CollapsibleSidebarSection(
-                                title: "照片",
-                                isCollapsed: $vm.isPhotosCollapsed
-                            ) {
-                                VStack(spacing: 2) {
+                        // 2. 照片与捕获历史记录（关闭「照片」时不隐藏「捕获历史记录」）
+                        CollapsibleSidebarSection(
+                            title: vm.isPhotosSidebarVisible ? "照片" : "捕获历史",
+                            isCollapsed: $vm.isPhotosCollapsed
+                        ) {
+                            VStack(spacing: 2) {
+                                if vm.isPhotosSidebarVisible {
                                     sidebarRow(
                                         title: "照片",
                                         icon: "photo.stack",
@@ -94,14 +97,17 @@ struct AppSidebarView: View {
                                     ) {
                                         vm.videoPlayer.pause()
                                         vm.selectedEntryIDs.removeAll()
+                                        vm.selectedEntryOrder.removeAll()
                                         vm.isMultiSelectMode = false
+                                        vm.isCollageSelectionMode = false
+                                        vm.isPDFSelectionMode = false
                                         vm.isInfoExpanded = false
                                         NotificationCenter.default.post(name: Notification.Name("LiteViewCancelTitleEdit"), object: nil)
                                         vm.openSystemPhotosLibrary()
                                     }
-
-                                    captureHistorySidebarTree
                                 }
+
+                                captureHistorySidebarTree
                             }
                         }
 
@@ -129,7 +135,10 @@ struct AppSidebarView: View {
                                             onOpen: {
                                                 vm.videoPlayer.pause()
                                                 vm.selectedEntryIDs.removeAll()
+                                                vm.selectedEntryOrder.removeAll()
                                                 vm.isMultiSelectMode = false
+                                                vm.isCollageSelectionMode = false
+                                                vm.isPDFSelectionMode = false
                                                 vm.isInfoExpanded = false
                                                 NotificationCenter.default.post(name: Notification.Name("LiteViewCancelTitleEdit"), object: nil)
                                                 vm.openFolderFromSidebar(folderURL)
@@ -200,7 +209,10 @@ struct AppSidebarView: View {
                                     ) {
                                         vm.videoPlayer.pause()
                                         vm.selectedEntryIDs.removeAll()
+                                        vm.selectedEntryOrder.removeAll()
                                         vm.isMultiSelectMode = false
+                                        vm.isCollageSelectionMode = false
+                                        vm.isPDFSelectionMode = false
                                         vm.isInfoExpanded = false
                                         NotificationCenter.default.post(name: Notification.Name("LiteViewCancelTitleEdit"), object: nil)
                                         vm.openFolderFromSidebar(curFolder)
@@ -1040,19 +1052,18 @@ struct PhotoGridView: View {
                             : (count > 0 ? "完成选择并进入拼图模式（已选 \(count) 张图片）" : "请先点选要拼图的图片")
                     )
                 } else {
+                    let isTrashDisabled = vm.displayedGridEntries.isEmpty || (vm.isMultiSelectMode && vm.selectedEntryIDs.isEmpty)
                     Button {
                         vm.deleteSelectedInGrid()
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle(
-                                (vm.isMultiSelectMode && vm.selectedEntryIDs.isEmpty) ? Color.secondary : Color.red
-                            )
+                            .foregroundStyle(isTrashDisabled ? Color.secondary : Color.red)
                             .frame(width: 38, height: 38)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(vm.isMultiSelectMode && vm.selectedEntryIDs.isEmpty)
+                    .disabled(isTrashDisabled)
                     .layoutPriority(1)
                     .blocksWindowDrag()
                     .glassEffect(.regular.interactive(), in: .circle)
@@ -1612,6 +1623,7 @@ struct CaptureHistoryTimelineRuler: View {
                     .frame(width: rulerWidth, height: isHovering ? 42 : 10, alignment: .bottom)
                     .background(Color.clear)
                     .contentShape(Rectangle())
+                    .blocksWindowDrag()
                     .padding(.bottom, 0)
                     .onContinuousHover { phase in
                         switch phase {

@@ -142,6 +142,9 @@ struct AdvancedEditPanelView: View {
     private let markupRowFive: [AnnotationTool] = [.text, .stepNumber, .insertImage, .mosaic]
 
     private var effectiveMarkupTool: AnnotationTool {
+        if vm.editingTextNormalizedOrigin != nil {
+            return .text
+        }
         if let selected = vm.selectedAnnotation {
             switch selected.kind {
             case .arrow: return .arrow
@@ -362,7 +365,10 @@ struct AdvancedEditPanelView: View {
                             text: Binding(
                                 get: { curText },
                                 set: { vm.setWatermarkText($0, recordUndo: false) }
-                            )
+                            ),
+                            onEditingChanged: { editing in
+                                vm.handleContinuousEditChanged(isEditing: editing)
+                            }
                         )
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.small)
@@ -574,6 +580,20 @@ struct AdvancedEditPanelView: View {
                         }
                     }
                     markupStrokeWidthRow
+                    markupSettingRow("颗粒") {
+                        Slider(
+                            value: Binding(
+                                get: { Double(vm.mosaicPixelScaleRatio) },
+                                set: { vm.mosaicPixelScaleRatio = CGFloat($0) }
+                            ),
+                            in: 0.008...0.060
+                        )
+                        .controlSize(.small)
+                        Text("\(Int(round(vm.mosaicPixelScaleRatio * 1000)))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
                 }
             }
 
@@ -864,7 +884,7 @@ struct AdvancedEditPanelView: View {
                             VStack(spacing: 2) {
                                 ForEach(presets, id: \.self) { sz in
                                     Button {
-                                        vm.setStepNumberSizeRatio(sz / 1000.0)
+                                        vm.setStepNumberSizeRatio(sz / 1000.0, recordUndo: true)
                                         close()
                                     } label: {
                                         HStack {

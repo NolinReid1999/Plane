@@ -1168,8 +1168,10 @@ private struct EditorZoomTimelineTrack: View {
                     preview.startTime = anchor - dragGrabOffset
                     preview.duration = dragInitialEnd - dragInitialStart
                 case .startEdge:
-                    preview.startTime = anchor
-                    preview.duration = max(ZoomSegment.minDuration, dragInitialEnd - anchor)
+                    let maxStart = max(0, dragInitialEnd - ZoomSegment.minDuration)
+                    let clampedStart = max(0, min(anchor, maxStart))
+                    preview.startTime = clampedStart
+                    preview.duration = max(ZoomSegment.minDuration, dragInitialEnd - clampedStart)
                 case .endEdge:
                     preview.startTime = dragInitialStart
                     preview.duration = max(ZoomSegment.minDuration, anchor - dragInitialStart)
@@ -1420,8 +1422,10 @@ private struct EditorSpeedTimelineTrack: View {
                     preview.startTime = anchor - dragGrabOffset
                     preview.duration = dragInitialEnd - dragInitialStart
                 case .startEdge:
-                    preview.startTime = anchor
-                    preview.duration = max(SpeedSegment.minDuration, dragInitialEnd - anchor)
+                    let maxStart = max(0, dragInitialEnd - SpeedSegment.minDuration)
+                    let clampedStart = max(0, min(anchor, maxStart))
+                    preview.startTime = clampedStart
+                    preview.duration = max(SpeedSegment.minDuration, dragInitialEnd - clampedStart)
                 case .endEdge:
                     preview.startTime = dragInitialStart
                     preview.duration = max(SpeedSegment.minDuration, anchor - dragInitialStart)
@@ -1677,8 +1681,11 @@ private struct EditorTransitionTimelineTrack: View {
                     preview.startTime = anchor - dragGrabOffset
                     preview.duration = dragInitialEnd - dragInitialStart
                 case .startEdge:
-                    preview.startTime = anchor
-                    preview.duration = max(VideoTransitionSegment.minDuration, min(VideoTransitionSegment.maxDuration, dragInitialEnd - anchor))
+                    let maxStart = max(0, dragInitialEnd - VideoTransitionSegment.minDuration)
+                    let minStart = max(0, dragInitialEnd - VideoTransitionSegment.maxDuration)
+                    let clampedStart = max(minStart, min(anchor, maxStart))
+                    preview.startTime = clampedStart
+                    preview.duration = max(VideoTransitionSegment.minDuration, min(VideoTransitionSegment.maxDuration, dragInitialEnd - clampedStart))
                 case .endEdge:
                     preview.startTime = dragInitialStart
                     preview.duration = max(VideoTransitionSegment.minDuration, min(VideoTransitionSegment.maxDuration, anchor - dragInitialStart))

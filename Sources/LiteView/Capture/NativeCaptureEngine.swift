@@ -249,6 +249,19 @@ final class NativeCaptureEngine {
             scaleFactor: scale,
             bounds: NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
         )
+        let prefs = CapturePreferences.shared
+        // 若用户配置了隐藏自身窗口、桌面图标或桌面小组件，改用带 SCContentFilter 的全屏快照精准裁切，确保实时区域截图同样遵循过滤偏好
+        let needsWindowFiltering = !prefs.includeOwnAppInCapture || prefs.hideDesktopIcons || prefs.hideDesktopWidgets
+        if needsWindowFiltering, let screen = primaryScreen, let displayID = screen.cgDisplayID {
+            let snapshots = try await captureAllDisplaySnapshots(
+                showsCursor: showsCursor,
+                includeOwnApp: prefs.includeOwnAppInCapture
+            )
+            if let cropped = Self.cropFrozenSnapshots(snapshots, appKitRect: alignedAppKit, primaryDisplayID: displayID) {
+                return cropped
+            }
+        }
+
         let quartzRect = CaptureGeometry.quartzRect(fromAppKitGlobal: alignedAppKit)
 
         let config = SCScreenshotConfiguration()

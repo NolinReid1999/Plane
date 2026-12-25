@@ -582,8 +582,22 @@ final class CanvasNSView: NSView {
         return result
     }
 
+    private var isFreehandDrawingOrErasingTool: Bool {
+        activeTool == .pen || activeTool == .pencil || activeTool == .mosaic || activeTool == .eraser
+    }
+
+    private func isFullCanvasWatermark(_ item: AnnotationItem) -> Bool {
+        if case .watermark(_, _, let style, _, _, _, _) = item.kind {
+            return style != .single
+        }
+        return false
+    }
+
     private func itemMatchesHoverPoint(_ item: AnnotationItem, local: CGPoint, norm: CGPoint, drawRect: CGRect) -> Bool {
         guard item.id != editingTextExistingID, item.supportsHoverBoxAndDelete else { return false }
+        if isFullCanvasWatermark(item) {
+            return activeTool == .select || activeTool == .watermark
+        }
         if case .text = item.kind {
             return AnnotationRenderer.annotationViewBox(for: item, in: drawRect).contains(local)
         }
@@ -1455,7 +1469,7 @@ final class CanvasNSView: NSView {
                 } else if isSelected && item.isResizableRotatableShape {
                     drawShapeResizeHandles(in: ctx, box: box, degrees: rotDeg)
                 } else if item.isImageOverlay {
-                    drawImageResizeHandles(in: ctx, box: box)
+                    drawImageResizeHandles(in: ctx, box: box, degrees: rotDeg)
                 }
 
                 let badgeRect = deleteBadgeRect(for: item, box: box)
@@ -1604,9 +1618,9 @@ final class CanvasNSView: NSView {
         }
     }
 
-    private func drawImageResizeHandles(in ctx: CGContext, box: CGRect) {
+    private func drawImageResizeHandles(in ctx: CGContext, box: CGRect, degrees: Double = 0) {
         let corners: [ShapeResizeHandle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
-        for (_, pt) in shapeHandlePoints(for: box, degrees: 0, handles: corners) {
+        for (_, pt) in shapeHandlePoints(for: box, degrees: degrees, handles: corners) {
             drawHandleDot(in: ctx, at: pt, borderColor: .controlAccentColor, radius: 4.5)
         }
     }
@@ -1643,7 +1657,7 @@ final class CanvasNSView: NSView {
             return nil
         } else if item.isImageOverlay {
             let corners: [ShapeResizeHandle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
-            for (corner, pt) in shapeHandlePoints(for: box, degrees: 0, handles: corners) {
+            for (corner, pt) in shapeHandlePoints(for: box, degrees: item.rotationDegrees, handles: corners) {
                 if hypot(local.x - pt.x, local.y - pt.y) <= 10.0 {
                     return .resize(corner)
                 }
@@ -1913,6 +1927,20 @@ final class CanvasNSView: NSView {
             return
         }
 
+        // 画笔/马赛克/橡皮擦模式不拦截已有图形的悬停选中框，确保自由涂抹与擦除丝滑无阻
+        if isFreehandDrawingOrErasingTool {
+            if hoveredAnnotationID != nil || hoveredEndpointHandle != nil || hoveredShapeHandle != nil || isHoveringShapeRotateZone || isHoveringDeleteBadge {
+                hoveredAnnotationID = nil
+                hoveredEndpointHandle = nil
+                hoveredShapeHandle = nil
+                isHoveringShapeRotateZone = false
+                isHoveringDeleteBadge = false
+                needsDisplay = true
+            }
+            desiredCursor(at: local).set()
+            return
+        }
+
         // 先检测是否正悬停在当前已选中/悬停标注的首尾控制点、右上角删除按钮、缩放/旋转手柄或边框内
         for item in interactiveOverlayItems {
             let isSelected = (item.id == selectedAnnotationID)
@@ -2001,7 +2029,7 @@ final class CanvasNSView: NSView {
 
     private func isPointNearBoxBorder(_ pt: CGPoint, box: CGRect, thickness: CGFloat = 9) -> Bool {
         let outer = box.insetBy(dx: -thickness, dy: -thickness)
-        let inner = box.insetBy(dx: min(thickness, box.width * 0.34), dy: min(thickness, box.height * 0.34))
+        let inner = box.insetBy(dx: min(thickness, box.width * 0.22), dy: min(thickness, box.height * 0.22))
         return outer.contains(pt) && !inner.contains(pt)
     }
 
@@ -2186,7 +2214,8 @@ final class CanvasNSView: NSView {
         }
 
         // 2. 优先响应已选中/悬停标注的线条首尾控制点、右上角红色删除按钮、图形缩放旋转手柄、边界框限选中与拖动
-        if activeTool != .crop {
+        // 画笔/马赛克/橡皮擦工具优先直接绘制与擦除，不被已有图形的选框拦截
+        if activeTool != .crop && !isFreehandDrawingOrErasingTool {
             for item in interactiveOverlayItems {
                 let isSelected = (item.id == selectedAnnotationID)
                 if let handle = hitTestEndpointHandle(at: local, for: item, in: drawRect) {
@@ -2224,10 +2253,22 @@ final class CanvasNSView: NSView {
                     return
                 }
 
+                // 点击已完成文本框的文字内部区域优先进入二次编辑文字内容，仅极窄边缘用于拖动位置
+                if case .text = item.kind, box.contains(local), let norm = normalizedPoint(fromView: local) {
+                    let innerTextHit = box.insetBy(dx: min(4.5, box.width * 0.18), dy: min(4.5, box.height * 0.18))
+                    if innerTextHit.contains(local) {
+                        selectedAnnotationID = nil
+                        coordinator?.parent.selectedAnnotationID = nil
+                        coordinator?.parent.onBeginTextEdit(norm, item)
+                        return
+                    }
+                }
+
                 // 点击边界框限（或插入图片/序号内部，或已选中图形的内部）进行选中并拖动
                 let insideMovableBody = (item.isImageOverlay || item.isStepNumber || (isSelected && item.isResizableRotatableShape))
                     && isPointInsideUnrotatedBox(local, item: item, box: box)
                 if (isPointNearShapeBorder(local, item: item, box: box) || insideMovableBody),
+                   !isFullCanvasWatermark(item),
                    let norm = normalizedPoint(fromView: local) {
                     selectedAnnotationID = item.id
                     coordinator?.parent.selectedAnnotationID = item.id
@@ -2239,7 +2280,6 @@ final class CanvasNSView: NSView {
                     return
                 }
 
-                // 点击已完成文本框的文字内部区域可继续编辑文字内容
                 if case .text = item.kind, box.contains(local), let norm = normalizedPoint(fromView: local) {
                     selectedAnnotationID = nil
                     coordinator?.parent.selectedAnnotationID = nil
@@ -2248,11 +2288,11 @@ final class CanvasNSView: NSView {
                 }
             }
 
-            // 如果当前已有选中对象，先检查点击处是否命中另一个嵌套或重叠的可选标注，否则取消选中
+            // 如果当前已有选中对象，先检查点击处是否命中另一个嵌套或重叠的可选标注（排除全画布平铺水印避免锁死画布），否则取消选中
             if selectedAnnotationID != nil && activeTool != .stepNumber && activeTool != .text {
                 if let norm = normalizedPoint(fromView: local, clamped: false),
                    let nextHit = annotations.last(where: {
-                       itemMatchesHoverPoint($0, local: local, norm: norm, drawRect: drawRect)
+                       !isFullCanvasWatermark($0) && itemMatchesHoverPoint($0, local: local, norm: norm, drawRect: drawRect)
                    }) {
                     selectedAnnotationID = nextHit.id
                     coordinator?.parent.selectedAnnotationID = nextHit.id
@@ -2286,6 +2326,19 @@ final class CanvasNSView: NSView {
             rotateDragStartAngle = Double(atan2(local.y - center.y, local.x - center.x))
             rotateDragStartDegrees = freeRotationDegrees
             hasPushedRotateUndo = false
+            desiredCursor(at: local).set()
+            needsDisplay = true
+            return
+        }
+
+        // 2.5 拼图模式四角缩放手柄紧贴 drawRect 外边缘，必须在 drawRect.contains(local) 之前优先命中
+        if activeTool == .select, isCollageMode,
+           let selID = selectedCollageImageID,
+           let corner = hitTestSelectedCollageCorner(at: local, in: drawRect),
+           let selItem = collageItems.first(where: { $0.id == selID }) {
+            selectedAnnotationID = nil
+            coordinator?.parent.selectedAnnotationID = nil
+            activeCollageResize = (itemID: selItem.id, corner: corner, originalFrame: selItem.frame, pushedUndo: false)
             desiredCursor(at: local).set()
             needsDisplay = true
             return
@@ -2331,13 +2384,13 @@ final class CanvasNSView: NSView {
             return
         }
 
-        // 4.5 序号标注模式（单点递增或指定数字放置，按下后可直接拖拽微调位置）
+        // 4.5 序号标注模式（单点递增或指定数字放置，按下后可直接拖拽微调位置；已记录创建 Undo，拖动微调不重复压第二条 Undo）
         if activeTool == .stepNumber {
             if let placed = coordinator?.parent.onPlaceStepNumber(norm) {
                 selectedAnnotationID = placed.id
                 movingAnnotationOriginal = placed
                 dragStartNormalized = norm
-                hasPushedMoveUndo = false
+                hasPushedMoveUndo = true
             }
             return
         }
@@ -2461,7 +2514,7 @@ final class CanvasNSView: NSView {
                 color: annotationColor,
                 lineWidthRatio: annotationLineWidthRatio,
                 lineStyle: annotationLineStyle,
-                opacity: annotationOpacity
+                opacity: annotationFillShape ? annotationOpacity : 1.0
             )
         case .rectangle:
             activeDraftAnnotation = AnnotationItem(
@@ -2469,7 +2522,7 @@ final class CanvasNSView: NSView {
                 color: annotationColor,
                 lineWidthRatio: annotationLineWidthRatio,
                 lineStyle: annotationLineStyle,
-                opacity: annotationOpacity,
+                opacity: annotationFillShape ? annotationOpacity : 1.0,
                 cornerRadiusRatio: rectangleCornerRadiusRatio
             )
         case .circle, .ellipse:
@@ -2478,7 +2531,7 @@ final class CanvasNSView: NSView {
                 color: annotationColor,
                 lineWidthRatio: annotationLineWidthRatio,
                 lineStyle: annotationLineStyle,
-                opacity: annotationOpacity
+                opacity: annotationFillShape ? annotationOpacity : 1.0
             )
         case .star:
             activeDraftAnnotation = AnnotationItem(
@@ -2486,7 +2539,7 @@ final class CanvasNSView: NSView {
                 color: annotationColor,
                 lineWidthRatio: annotationLineWidthRatio,
                 lineStyle: annotationLineStyle,
-                opacity: annotationOpacity
+                opacity: annotationFillShape ? annotationOpacity : 1.0
             )
         case .watermark:
             let fullRect = watermarkStyle == .single
@@ -2499,11 +2552,12 @@ final class CanvasNSView: NSView {
                     style: watermarkStyle,
                     fontName: watermarkFontName,
                     sizeRatio: watermarkSizeRatio,
-                    rotationDegrees: watermarkRotationDegrees,
+                    rotationDegrees: watermarkStyle == .single ? 0.0 : watermarkRotationDegrees,
                     density: watermarkDensity
                 ),
                 color: annotationColor,
-                opacity: watermarkOpacity
+                opacity: watermarkOpacity,
+                rotationDegrees: watermarkStyle == .single ? watermarkRotationDegrees : 0.0
             )
         case .spotlight:
             activeDraftAnnotation = AnnotationItem(
@@ -2622,18 +2676,22 @@ final class CanvasNSView: NSView {
             var nextFrame = orig
             switch resize.corner {
             case .bottomRight:
-                let w = max(minW, ptCanvas.x - orig.minX)
+                let candW = max(ptCanvas.x - orig.minX, (ptCanvas.y - orig.minY) * aspect)
+                let w = max(minW, candW)
                 nextFrame = CGRect(x: orig.minX, y: orig.minY, width: w, height: w / aspect)
             case .topRight:
-                let w = max(minW, ptCanvas.x - orig.minX)
+                let candW = max(ptCanvas.x - orig.minX, (orig.maxY - ptCanvas.y) * aspect)
+                let w = max(minW, candW)
                 let h = w / aspect
                 nextFrame = CGRect(x: orig.minX, y: orig.maxY - h, width: w, height: h)
             case .bottomLeft:
-                let w = max(minW, orig.maxX - ptCanvas.x)
+                let candW = max(orig.maxX - ptCanvas.x, (ptCanvas.y - orig.minY) * aspect)
+                let w = max(minW, candW)
                 let h = w / aspect
                 nextFrame = CGRect(x: orig.maxX - w, y: orig.minY, width: w, height: h)
             case .topLeft:
-                let w = max(minW, orig.maxX - ptCanvas.x)
+                let candW = max(orig.maxX - ptCanvas.x, (orig.maxY - ptCanvas.y) * aspect)
+                let w = max(minW, candW)
                 let h = w / aspect
                 nextFrame = CGRect(x: orig.maxX - w, y: orig.maxY - h, width: w, height: h)
             default:
@@ -3094,6 +3152,17 @@ final class CanvasNSView: NSView {
             }
         }
 
+        if !isAnnotationMode && !isEditingSession {
+            if event.charactersIgnoringModifiers == "0" {
+                fitToWindow()
+                return
+            }
+            if event.charactersIgnoringModifiers == "1" {
+                zoomToActualSize()
+                return
+            }
+        }
+
         switch event.keyCode {
         case 123:
             if !isAnnotationMode && !isEditingSession {
@@ -3446,7 +3515,7 @@ final class CanvasNSView: NSView {
         addItem("快速标注", icon: "pencil.tip.crop.circle", action: .enterAnnotation, enabled: !isAnnotationMode && !isEditingSession)
         addItem("高级编辑", icon: "slider.horizontal.3", action: .enterAdvancedEdit, enabled: !isAnnotationMode && !isEditingSession)
         addItem("拼图", icon: "rectangle.split.2x2", action: .enterCollage, enabled: !isAnnotationMode && !isEditingSession)
-        addItem(isAutoEnhanced ? "取消自动增强" : "自动增强", icon: "wand.and.stars", action: .toggleAutoEnhance, state: isAutoEnhanced ? .on : .off)
+        addItem(isAutoEnhanced ? "取消自动增强" : "自动增强", icon: "wand.and.stars", action: .toggleAutoEnhance, enabled: !isAnnotationMode, state: isAutoEnhanced ? .on : .off)
 
         let transformItem = NSMenuItem(title: "旋转与翻转", action: nil, keyEquivalent: "")
         if let img = NSImage(systemSymbolName: "rotate.right", accessibilityDescription: "旋转与翻转") {
@@ -3481,14 +3550,14 @@ final class CanvasNSView: NSView {
         addItem("另存为 PDF...", icon: "doc.richtext", action: .saveAsPDF)
         addItem("高级 PDF...", icon: "doc.on.doc", action: .openAdvancedPDF)
         addItem("打印...", icon: "printer", action: .printImage)
-        addItem("移动到...", icon: "folder.badge.arrow.right", action: .moveToFolder, enabled: hasFileURL)
+        addItem("移动到...", icon: "folder.badge.arrow.right", action: .moveToFolder, enabled: hasFileURL && !isAnnotationMode && !isEditingSession)
         addItem("在访达中显示", icon: "folder", action: .revealInFinder, enabled: hasFileURL)
-        addItem("删除（移入废纸篓）", icon: "trash", action: .trashImage)
+        addItem("删除（移入废纸篓）", icon: "trash", action: .trashImage, enabled: !isAnnotationMode && !isEditingSession)
 
         menu.addItem(.separator())
 
-        addItem("打开图片或文件夹...", icon: "folder.badge.plus", action: .openFilesOrFolder)
-        addItem("加载内置演示相册", icon: "photo.stack", action: .loadDemoGallery)
+        addItem("打开图片或文件夹...", icon: "folder.badge.plus", action: .openFilesOrFolder, enabled: !isAnnotationMode && !isEditingSession)
+        addItem("加载内置演示相册", icon: "photo.stack", action: .loadDemoGallery, enabled: !isAnnotationMode && !isEditingSession)
         addItem("图片设置...", icon: "gearshape", action: .openImageSettings)
 
         return menu
@@ -3559,11 +3628,10 @@ extension CanvasNSView: NSDraggingSource {
             writer = url as NSURL
             activeFilePromiseDelegate = nil
         } else if let entry = currentEntry {
-            let ext = (entry.title as NSString).pathExtension
-            let utType = UTType(filenameExtension: ext) ?? .jpeg
             let delegate = PlanePhotoFilePromiseDelegate(entry: entry, fallbackCGImage: cg)
+            delegate.retainUntilDelivery()
             activeFilePromiseDelegate = delegate
-            writer = NSFilePromiseProvider(fileType: utType.identifier, delegate: delegate)
+            writer = NSFilePromiseProvider(fileType: delegate.preferredFileTypeIdentifier, delegate: delegate)
         } else {
             let fallbackEntry = PhotoEntry(
                 id: "drag_fallback",
@@ -3584,8 +3652,9 @@ extension CanvasNSView: NSDraggingSource {
                 demoPalette: nil
             )
             let delegate = PlanePhotoFilePromiseDelegate(entry: fallbackEntry, fallbackCGImage: cg)
+            delegate.retainUntilDelivery()
             activeFilePromiseDelegate = delegate
-            writer = NSFilePromiseProvider(fileType: UTType.png.identifier, delegate: delegate)
+            writer = NSFilePromiseProvider(fileType: delegate.preferredFileTypeIdentifier, delegate: delegate)
         }
 
         let dragItem = NSDraggingItem(pasteboardWriter: writer)

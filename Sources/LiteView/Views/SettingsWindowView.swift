@@ -476,6 +476,8 @@ struct SettingsWindowView: View {
             return "\(nav.selectedTab.rawValue)|\(nav.capturePane.rawValue)"
         case .media:
             return "\(nav.selectedTab.rawValue)|\(nav.mediaPane.rawValue)"
+        case .about:
+            return "\(nav.selectedTab.rawValue)|\(nav.aboutSubTab)"
         default:
             return nav.selectedTab.rawValue
         }
@@ -542,11 +544,10 @@ struct SettingsWindowView: View {
                     }
                     proxy.scrollTo("settingsPageTopAnchor", anchor: .top)
                 }
-                .onChange(of: activeDetailPageID) { _, _ in
-                    if !isSearchFocused {
-                        NSApp.keyWindow?.makeFirstResponder(nil)
-                    }
-                    proxy.scrollTo("settingsPageTopAnchor", anchor: .top)
+            }
+            .onChange(of: activeDetailPageID) { _, _ in
+                if !isSearchFocused {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                 }
             }
         }
@@ -561,6 +562,8 @@ private struct SettingsScrollTopResetter: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
         DispatchQueue.main.async { Self.scrollToTop(from: view) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { Self.scrollToTop(from: view) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { Self.scrollToTop(from: view) }
         return view
     }
 
@@ -927,8 +930,12 @@ private struct CaptureSettingsPage: View {
     @ObservedObject var prefs: CapturePreferences
     let pane: CaptureSubPane
 
-    @State private var microphoneDevices: [RecordingMicrophoneDevice] = []
-    @State private var cameraDevices: [RecordingCameraDevice] = []
+    @State private var microphoneDevices: [RecordingMicrophoneDevice] = [
+        RecordingMicrophoneDevice(id: RecordingMicrophoneDevice.systemDefaultID, name: "", isSystemDefault: true, isUnavailable: false)
+    ]
+    @State private var cameraDevices: [RecordingCameraDevice] = [
+        RecordingCameraDevice(id: RecordingCameraDevice.systemDefaultID, name: "", isSystemDefault: true, isUnavailable: false, isContinuityCamera: false)
+    ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -1880,14 +1887,26 @@ private struct CaptureSettingsPage: View {
                 settingsDivider()
                 HStack(spacing: 14) {
                     labeledPicker("麦克风设备") {
-                        Picker("", selection: $prefs.recordingMicrophoneDeviceID) {
+                        Picker("", selection: Binding(
+                            get: {
+                                microphoneDevices.contains(where: { $0.id == prefs.recordingMicrophoneDeviceID })
+                                    ? prefs.recordingMicrophoneDeviceID
+                                    : (microphoneDevices.first?.id ?? RecordingMicrophoneDevice.systemDefaultID)
+                            },
+                            set: { prefs.recordingMicrophoneDeviceID = $0 }
+                        )) {
                             ForEach(microphoneDevices) { Text($0.displayName).tag($0.id) }
                         }
                         .frame(width: 195)
                     }
                     labeledPicker("摄像头设备") {
                         Picker("", selection: Binding(
-                            get: { prefs.recordingCameraDeviceID.isEmpty ? RecordingCameraDevice.systemDefaultID : prefs.recordingCameraDeviceID },
+                            get: {
+                                let target = prefs.recordingCameraDeviceID.isEmpty ? RecordingCameraDevice.systemDefaultID : prefs.recordingCameraDeviceID
+                                return cameraDevices.contains(where: { $0.id == target })
+                                    ? target
+                                    : (cameraDevices.first?.id ?? RecordingCameraDevice.systemDefaultID)
+                            },
                             set: { prefs.recordingCameraDeviceID = $0 }
                         )) {
                             ForEach(cameraDevices) { Text($0.displayName).tag($0.id) }
@@ -3130,11 +3149,6 @@ private struct AboutSettingsPage: View {
                                 .font(.system(size: 12))
                         }
                     }
-                    settingsDivider()
-                    ToggleGrid {
-                        ToggleCell(title: "自动检查更新", hint: "每周自动在后台检测新版本", isOn: $prefs.autoCheckUpdates)
-                        ToggleCell(title: "自动下载更新", hint: "在后台下载新版本并在退出时自动安装", isOn: $prefs.autoDownloadUpdates)
-                    }
                 }
             }
         }
@@ -3458,7 +3472,7 @@ private struct ImageSettingsPage: View {
             SettingsCardSection(title: "编辑保存逻辑与导出默认项") {
                 SettingsRow(
                     title: "交换「保存」与「完成」按钮逻辑",
-                    info: "默认：「保存」保留原图并在当前目录另存编辑图，绿色「完成」直接不可撤销覆盖本图并退出；开启交换后两者职责互换"
+                    info: "开启（默认）：「保存」直接不可撤销覆盖本图并退出，绿色「完成」保留原图另存编辑副本；关闭后两者职责互换"
                 ) {
                     Toggle("", isOn: $vm.swapSaveAndDoneBehavior).labelsHidden()
                 }

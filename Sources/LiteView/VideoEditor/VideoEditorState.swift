@@ -215,6 +215,7 @@ private nonisolated final class VideoEditorPreviewRateController: @unchecked Sen
         } else if abs(player.rate - targetRate) > 0.001 {
             player.rate = targetRate
         }
+        NotificationCenter.default.post(name: Notification.Name("PlaneVideoEditorDidStartPlayback"), object: player)
     }
 
     private func performReconcileOnMain(expectedGeneration: Int) {
@@ -716,6 +717,17 @@ final class VideoEditorState: ObservableObject {
 
         setupTimeObserver()
         setupEndObserver()
+        didStartPlaybackObserver = NotificationCenter.default.addObserver(
+            forName: Notification.Name("PlaneVideoEditorDidStartPlayback"),
+            object: player,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isPerformanceWorkClosed, self.isPlaying else { return }
+                self.syncSecondaryAudioTimes(to: CMTimeGetSeconds(self.currentTime))
+                self.syncSecondaryAudioPlayers()
+            }
+        }
 
         Task { @MainActor [weak self] in
             guard let self, !self.isPerformanceWorkClosed else { return }
@@ -728,13 +740,29 @@ final class VideoEditorState: ObservableObject {
         }
     }
 
+    private var didStartPlaybackObserver: NSObjectProtocol?
+
     deinit {
         previewRateController?.invalidate()
+        bgmPlayer?.pause()
+        processedOrigPlayer?.pause()
         if let observer = timeObserver {
             player.removeTimeObserver(observer)
         }
         if let observer = endObserver {
             NotificationCenter.default.removeObserver(observer)
+        }
+        if let bgmEndObserver {
+            NotificationCenter.default.removeObserver(bgmEndObserver)
+        }
+        if let didStartPlaybackObserver {
+            NotificationCenter.default.removeObserver(didStartPlaybackObserver)
+        }
+        if let url = processedOrigTempURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if let url = processedBGMTempURL {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
@@ -762,6 +790,10 @@ final class VideoEditorState: ObservableObject {
         if let bgmEndObserver {
             NotificationCenter.default.removeObserver(bgmEndObserver)
             self.bgmEndObserver = nil
+        }
+        if let didStartPlaybackObserver {
+            NotificationCenter.default.removeObserver(didStartPlaybackObserver)
+            self.didStartPlaybackObserver = nil
         }
         bgmPlayer?.replaceCurrentItem(with: nil)
         bgmPlayer = nil
@@ -1234,6 +1266,10 @@ final class VideoEditorState: ObservableObject {
         ).clamped(to: videoDuration)
         zoomSegments.append(seg)
         selectedZoomId = seg.id
+        selectedSpeedId = nil
+        selectedTransitionId = nil
+        isPictureEditPanelActive = false
+        activeTab = .zoom
         isZoomTrackVisible = true
         recordAction(.addZoom(segment: seg))
         return seg.id
@@ -1377,6 +1413,10 @@ final class VideoEditorState: ObservableObject {
         let seg = SpeedSegment(startTime: start, duration: dur, rate: rate)
         speedSegments.append(seg)
         selectedSpeedId = seg.id
+        selectedZoomId = nil
+        selectedTransitionId = nil
+        isPictureEditPanelActive = false
+        activeTab = .edit
         isSpeedTrackVisible = true
         recordAction(.addSpeed(segment: seg))
         return seg.id
@@ -2195,7 +2235,15 @@ final class VideoEditorState: ObservableObject {
             next.insert(orig, at: max(0, min(idx, next.count)))
             clips = next
             selectedClipId = orig.id
-            targetStack.append(.splitClip(original: orig, index: idx, first: first, second: second))
+            targetStack.append(.mergeSplitClip(original: orig, index: idx, first: first, second: second))
+        case .mergeSplitClip(let orig, let idx, let first, let second):
+            var next = clips
+            let insertAt = next.firstIndex(where: { $0.id == orig.id }) ?? max(0, min(idx, next.count))
+            next.removeAll { $0.id == orig.id }
+            next.insert(contentsOf: [first, second], at: max(0, min(insertAt, next.count)))
+            clips = next
+            selectedClipId = second.id
+            targetStack.append(.splitClip(original: orig, index: insertAt, first: first, second: second))
         case .addTransition(let seg):
             transitions.removeAll { $0.id == seg.id }
             if selectedTransitionId == seg.id { selectedTransitionId = nil }
