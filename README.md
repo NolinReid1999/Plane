@@ -34,7 +34,7 @@
 </div>
 
 > [!IMPORTANT]
-> ### 🌐 [前往 Plane 官方网站 ↗](https://nolinreid1999.github.io/Plane/) &nbsp;·&nbsp; 🪟 [Windows 11 强烈建议使用 Microsoft Store 微软商店版 ↗](https://apps.microsoft.com/detail/9p2z34m0wqwg)
+> ### 🌐 [前往 Plane 官方网站 ↗](https://nolinreid1999.github.io/Plane/) &nbsp;·&nbsp; 🪟 [Windows 建议使用 Microsoft Store 微软商店版 ↗](https://apps.microsoft.com/detail/9p2z34m0wqwg)
 >
 > - **官方主页**：完整界面预览、双端直链与最新动态请访问 **[https://nolinreid1999.github.io/Plane/](https://nolinreid1999.github.io/Plane/)**
 > - **Windows 11 优先推荐微软商店版**：Windows 端目前仍为**预览版（Preview）**，正高频迭代并将快速更新至正式版。**建议优先在 [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg) 安装**（一键部署、无未知发布者拦截，且自动推送后续正式版更新）；`.exe` 安装包仅作离线/备用渠道。
