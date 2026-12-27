@@ -7,7 +7,7 @@
   <p>
     <img src="https://img.shields.io/badge/version-V1.4-0A6CFF?style=flat-square" alt="Version V1.4" />
     <img src="https://img.shields.io/badge/macOS-26.0%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 26.0+" />
-    <a href="https://apps.microsoft.com/detail/9p2z34m0wqwg"><img src="https://img.shields.io/badge/Windows%2011-Microsoft%20Store-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 11 Microsoft Store" /></a>
+    <a href="https://apps.microsoft.com/detail/9p2z34m0wqwg"><img src="https://img.shields.io/badge/Windows%2011-Preview%20%C2%B7%20Microsoft%20Store-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows 11 Preview on Microsoft Store" /></a>
     <img src="https://img.shields.io/badge/Swift-Native%20SwiftUI%20%2F%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift Native" />
     <img src="https://img.shields.io/badge/Dependencies-0%20Third--Party-10B981?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/Privacy-100%25%20Offline-4F46E5?style=flat-square" alt="100% Offline" />
@@ -32,7 +32,7 @@
 ## 为什么选择 Plane？
 
 - **超低内存占用，关窗即释**：零第三方框架依赖，静默常驻菜单栏仅约 **`18 MB`**；开机后台静默自启不弹主窗口，关闭主窗口即刻卸载原图、渲染管线与播放器缓存，全局快捷键毫秒级唤起。
-- **纯血双端原生路线**：macOS 版完全基于 SwiftUI、AppKit、Metal、CoreImage、Vision、AVFoundation 与 ScreenCaptureKit 零套壳构建，深度拥抱 macOS 26+ Liquid Glass 液态玻璃质感、系统「照片」实况照片原生播放与独立多窗口并行；**Windows 11 原生版（WinUI 3 / Win2D / WGC）已正式上架 [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg)**。
+- **纯血双端原生路线**：macOS 版完全基于 SwiftUI、AppKit、Metal、CoreImage、Vision、AVFoundation 与 ScreenCaptureKit 零套壳构建，深度拥抱 macOS 26+ Liquid Glass 液态玻璃质感、系统「照片」实况照片原生播放与独立多窗口并行；**Windows 11 原生版（WinUI 3 / Win2D / WGC）预览版已上架 [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg)**，目前正高频迭代、即将快速更新至正式版。
 - **一界覆盖桌面视觉全链路**：看图浏览、20 种矢量标注、全能截屏与 4K/GIF 录屏、桌面钉图、11 大模块暗房精修与 AI 抠图、多轨运镜视频剪辑、多页高级 PDF 排版打印与自由拼图融于一体。
 - **100% 本地离线，隐私零上传**：无账号体系、无遥测追踪，AI 抠图、实况文本 OCR、PDF 排版与视频渲染全部在本机完成。
 
@@ -116,7 +116,7 @@
 | 平台 | 状态 | 下载渠道 |
 |---|---|---|
 | **macOS 26.0+**（Apple Silicon 推荐） | ✅ 已发布 `V1.4` | [直接下载（.dmg）](https://nolinreid1999.github.io/Plane/download.html?platform=mac) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
-| **Windows 11**（WinUI 3 / Win2D 原生） | ✅ 已上架 Microsoft Store（`V1.4`） | [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg) · [直接下载（.exe）](https://nolinreid1999.github.io/Plane/download.html?platform=win) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
+| **Windows 11**（WinUI 3 / Win2D 原生） | 🧪 预览版已上架 Microsoft Store（快速更新至正式版） | [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg) · [直接下载（.exe 预览版）](https://nolinreid1999.github.io/Plane/download.html?platform=win) · [GitHub Releases](https://github.com/NolinReid1999/Plane/releases/latest) · [夸克网盘](https://pan.quark.cn/s/e6efd7ca4ce6) |
 
 > 提示：「直接下载」链接会自动解析 GitHub Releases 中最新的 macOS `.dmg` 与 Windows `.exe` 安装包，无需关心文件名或版本号变更。
 
@@ -125,7 +125,7 @@
 ## 更新日志
 
 ### V1.4（2026-12-27）
-- **Windows 11 正式上架 Microsoft Store**：官网与仓库下载入口已接入 [Microsoft Store 官方商店页](https://apps.microsoft.com/detail/9p2z34m0wqwg)（`Plane-定界`），支持一键商店安装与自动更新，同时保留 `.exe` 直链与夸克网盘渠道。
+- **Windows 11 预览版上架 Microsoft Store**：官网与仓库下载入口已接入 [Microsoft Store 官方商店页](https://apps.microsoft.com/detail/9p2z34m0wqwg)（`Plane-定界`）。Windows 端目前仍处于**预览版（Preview）**阶段，正在高频打磨并快速更新至正式版；通过微软商店安装将自动接收后续推送，同时保留 `.exe` 直链与夸克网盘渠道。
 - **全模块深度审计与数据安全加固（macOS）**：
   - **退出与关窗保护**：新增 `applicationShouldTerminate` 与关窗未保存拦截——录屏进行中退出弹窗可选「停止并保存后退出 / 放弃录屏 / 取消」；有未保存图片、拼图、PDF 或视频编辑时弹窗确认，无编辑时仍秒关进低内存后台。
   - **原文件安全保护**：在 RAW / WebP / AVIF / 动态 GIF 上点击保存/覆盖时自动保留原文件并在同目录保存不重名 PNG 副本；修复移动到文件夹替换、撤回删除、视频另存为与 GIF 同路径覆写等场景的原子落盘安全。
@@ -186,7 +186,7 @@
 
 ### 系统要求
 - **macOS**：macOS 26.0 或更高版本（推荐 Apple Silicon），Swift 5 / Xcode 26+（零第三方依赖）
-- **Windows**：Windows 11 原生版（WinUI 3 / Win2D）已正式上架 [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg)
+- **Windows**：Windows 11 原生版（WinUI 3 / Win2D）预览版已上架 [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg)，正快速更新至正式版
 
 ### 快速命令
 
