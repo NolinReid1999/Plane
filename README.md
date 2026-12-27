@@ -14,6 +14,12 @@
   </p>
 
   <p>
+    <a href="https://nolinreid1999.github.io/Plane/"><img src="https://img.shields.io/badge/%E8%AE%BF%E9%97%AE_Plane_%E5%AE%98%E7%BD%91-nolinreid1999.github.io%2FPlane-0A6CFF?style=for-the-badge" alt="访问 Plane 官网" /></a>
+    &nbsp;
+    <a href="https://apps.microsoft.com/detail/9p2z34m0wqwg"><img src="https://img.shields.io/badge/Windows_%E6%8E%A8%E8%8D%90-Microsoft_Store_%E5%BE%AE%E8%BD%AF%E5%95%86%E5%BA%97%E7%89%88-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 推荐使用 Microsoft Store 微软商店版" /></a>
+  </p>
+
+  <p>
     <a href="#下载安装">下载安装</a> ·
     <a href="#更新日志">更新日志</a> ·
     <a href="#八大核心能力">八大核心能力</a> ·
@@ -26,6 +32,12 @@
     <a href="./DEVELOPMENT.md">开发手册</a>
   </p>
 </div>
+
+> [!IMPORTANT]
+> ### 🌐 [前往 Plane 官方网站 ↗](https://nolinreid1999.github.io/Plane/) &nbsp;·&nbsp; 🪟 [Windows 11 强烈建议使用 Microsoft Store 微软商店版 ↗](https://apps.microsoft.com/detail/9p2z34m0wqwg)
+>
+> - **官方主页**：完整界面预览、双端直链与最新动态请访问 **[https://nolinreid1999.github.io/Plane/](https://nolinreid1999.github.io/Plane/)**
+> - **Windows 11 优先推荐微软商店版**：Windows 端目前仍为**预览版（Preview）**，正高频迭代并将快速更新至正式版。**建议优先在 [Microsoft Store](https://apps.microsoft.com/detail/9p2z34m0wqwg) 安装**（一键部署、无未知发布者拦截，且自动推送后续正式版更新）；`.exe` 安装包仅作离线/备用渠道。
 
 ---
 
@@ -112,6 +124,9 @@
 ---
 
 ## 下载安装
+
+> [!TIP]
+> **Windows 11 用户建议优先使用 [Microsoft Store 微软商店版](https://apps.microsoft.com/detail/9p2z34m0wqwg)**（当前为预览版，将快速更新至正式版，商店安装可自动接收更新）；或前往 **[Plane 官网](https://nolinreid1999.github.io/Plane/)** 一键选择渠道。
 
 | 平台 | 状态 | 下载渠道 |
 |---|---|---|
