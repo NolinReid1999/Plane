@@ -346,6 +346,7 @@ final class VideoEditorState: ObservableObject {
             if abs(clamped - zoomTransitionDuration) > 0.0001 {
                 zoomTransitionDuration = clamped
             }
+            updateHasUnsavedChanges()
         }
     }
 
@@ -428,7 +429,14 @@ final class VideoEditorState: ObservableObject {
 
     private var posterCIImage: CIImage?
     private var pictureAssetsLoaded = false
+    private var isLoadingPictureAssets = false
     private var pictureFilterRefreshTask: Task<Void, Never>?
+    private var pictureFilterBuildTask: Task<Void, Never>?
+    private var pictureFilterRevision: UInt64 = 0
+    private var audioMixTask: Task<Void, Never>?
+    private var audioMixRevision: UInt64 = 0
+    private var secondaryGainTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var secondaryGainRevisions: [ObjectIdentifier: UInt64] = [:]
     private var bgmPlayer: AVPlayer?
     private var bgmEndObserver: Any?
     private var processedOrigPlayer: AVPlayer?
@@ -436,6 +444,9 @@ final class VideoEditorState: ObservableObject {
     private var processedBGMTempURL: URL?
     private var origAudioFXTask: Task<Void, Never>?
     private var bgmAudioFXTask: Task<Void, Never>?
+    private var initialLoadTask: Task<Void, Never>?
+    private var frameExtractionTask: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
 
     // 画布与背景样式
     @Published var backgroundStyle: VideoEditorBackgroundStyle = .none {
@@ -515,6 +526,24 @@ final class VideoEditorState: ObservableObject {
     @Published var isExporting: Bool = false
     @Published var exportProgress: Float = 0
     @Published var exportStatusMessage: String = "正在准备导出..."
+    @Published private(set) var editorNotice: String? = nil
+    var onCancelExport: (() -> Void)?
+
+    var hasOriginalAudioTrack: Bool {
+        !audioTrackRoles.isEmpty
+    }
+
+    func showNotice(_ message: String) {
+        noticeTask?.cancel()
+        editorNotice = message
+        noticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.editorNotice == message {
+                self.editorNotice = nil
+            }
+        }
+    }
 
     // 撤销 / 前进
     @Published var hasUnsavedChanges: Bool = false
@@ -552,7 +581,17 @@ final class VideoEditorState: ObservableObject {
     private var handoffSeekInFlight = false
     private var handoffSeekToken: UUID?
 
+    private struct SpeedPreviewCompositorContext {
+        let composition: AVMutableComposition
+        let primaryTransform: CGAffineTransform
+        let clipSegments: [CompositorClipSegment]
+        let trackTransforms: [CMPersistentTrackID: CGAffineTransform]
+        let frameDuration: CMTime
+        let renderSize: CGSize
+    }
+
     private var speedPreviewItem: AVPlayerItem?
+    private var speedPreviewCompositorContext: SpeedPreviewCompositorContext?
     private var speedPreviewIsPreparing = false
     private var speedPreviewBuildFailed = false
     private var speedPreviewRevision = 0
@@ -722,17 +761,17 @@ final class VideoEditorState: ObservableObject {
             object: player,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self, !self.isPerformanceWorkClosed, self.isPlaying else { return }
                 self.syncSecondaryAudioTimes(to: CMTimeGetSeconds(self.currentTime))
                 self.syncSecondaryAudioPlayers()
             }
         }
 
-        Task { @MainActor [weak self] in
+        initialLoadTask = Task { @MainActor [weak self] in
             guard let self, !self.isPerformanceWorkClosed else { return }
             await self.loadMetadata()
-            guard !self.isPerformanceWorkClosed else { return }
+            guard !Task.isCancelled, !self.isPerformanceWorkClosed else { return }
             if CMTimeGetSeconds(initialTime) > 0.01 {
                 self.seek(to: initialTime)
             }
@@ -744,10 +783,20 @@ final class VideoEditorState: ObservableObject {
 
     deinit {
         previewRateController?.invalidate()
-        bgmPlayer?.pause()
-        processedOrigPlayer?.pause()
-        if let observer = timeObserver {
-            player.removeTimeObserver(observer)
+        initialLoadTask?.cancel()
+        frameExtractionTask?.cancel()
+        speedPreviewBuildTask?.cancel()
+        autoFocusBuildTask?.cancel()
+        mappedAutoFocusBuildTask?.cancel()
+        estimateTask?.cancel()
+        pictureFilterRefreshTask?.cancel()
+        pictureFilterBuildTask?.cancel()
+        audioMixTask?.cancel()
+        noticeTask?.cancel()
+        origAudioFXTask?.cancel()
+        bgmAudioFXTask?.cancel()
+        for task in secondaryGainTasks.values {
+            task.cancel()
         }
         if let observer = endObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -764,6 +813,27 @@ final class VideoEditorState: ObservableObject {
         if let url = processedBGMTempURL {
             try? FileManager.default.removeItem(at: url)
         }
+        let mainPlayer = player
+        let timeObs = timeObserver
+        let bgmP = bgmPlayer
+        let procP = processedOrigPlayer
+        if Thread.isMainThread {
+            mainPlayer.pause()
+            bgmP?.pause()
+            procP?.pause()
+            if let timeObs {
+                mainPlayer.removeTimeObserver(timeObs)
+            }
+        } else {
+            DispatchQueue.main.async {
+                mainPlayer.pause()
+                bgmP?.pause()
+                procP?.pause()
+                if let timeObs {
+                    mainPlayer.removeTimeObserver(timeObs)
+                }
+            }
+        }
     }
 
     func cleanup() {
@@ -772,11 +842,23 @@ final class VideoEditorState: ObservableObject {
         bgmPlayer?.pause()
         processedOrigPlayer?.pause()
         previewRateController?.invalidate()
+        initialLoadTask?.cancel()
+        initialLoadTask = nil
+        frameExtractionTask?.cancel()
+        frameExtractionTask = nil
         speedPreviewBuildTask?.cancel()
+        speedPreviewCompositorContext = nil
         autoFocusBuildTask?.cancel()
         mappedAutoFocusBuildTask?.cancel()
         estimateTask?.cancel()
         pictureFilterRefreshTask?.cancel()
+        pictureFilterBuildTask?.cancel()
+        audioMixTask?.cancel()
+        noticeTask?.cancel()
+        for task in secondaryGainTasks.values {
+            task.cancel()
+        }
+        secondaryGainTasks.removeAll()
         origAudioFXTask?.cancel()
         bgmAudioFXTask?.cancel()
         if let observer = timeObserver {
@@ -843,7 +925,9 @@ final class VideoEditorState: ObservableObject {
             audioTrackRoles = VideoEditorAudioTrackRole.roles(forAudioTrackCount: audioTracks.count)
 
             if clips.isEmpty {
-                let seed = TimelineClip(source: .primary, sourceDuration: max(0.2, CMTimeGetSeconds(loadedDuration)))
+                let rawDur = CMTimeGetSeconds(loadedDuration)
+                let actualDur = (rawDur.isFinite && rawDur > 0) ? rawDur : 0.05
+                let seed = TimelineClip(source: .primary, sourceDuration: actualDur)
                 clips = [seed]
                 initialClips = clips
                 selectedClipId = seed.id
@@ -864,6 +948,7 @@ final class VideoEditorState: ObservableObject {
         let totalSeconds = CMTimeGetSeconds(duration)
         guard totalSeconds > 0 else { return }
 
+        frameExtractionTask?.cancel()
         isExtractingFrames = true
         defer { isExtractingFrames = false }
 
@@ -873,38 +958,48 @@ final class VideoEditorState: ObservableObject {
             : .zero
         let url = sourceURL
 
-        let cgImages: [CGImage] = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                autoreleasepool {
-                    let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-                    gen.appliesPreferredTrackTransform = true
-                    gen.maximumSize = CGSize(width: 120, height: 68)
-                    gen.requestedTimeToleranceBefore = tolerance
-                    gen.requestedTimeToleranceAfter = tolerance
+        let workTask = Task.detached(priority: .userInitiated) { () -> [CGImage] in
+            var slots: [CGImage?] = Array(repeating: nil, count: targetCount)
+            autoreleasepool {
+                let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                gen.appliesPreferredTrackTransform = true
+                gen.maximumSize = CGSize(width: 120, height: 68)
+                gen.requestedTimeToleranceBefore = tolerance
+                gen.requestedTimeToleranceAfter = tolerance
 
-                    var slots: [CGImage?] = Array(repeating: nil, count: targetCount)
-                    for i in 0 ..< targetCount {
-                        let progress = (Double(i) + 0.5) / Double(targetCount)
-                        let time = CMTime(seconds: totalSeconds * progress, preferredTimescale: 600)
-                        if let cg = try? gen.copyCGImage(at: time, actualTime: nil) {
-                            slots[i] = cg
-                        }
+                for i in 0 ..< targetCount {
+                    if Task.isCancelled {
+                        gen.cancelAllCGImageGeneration()
+                        return
                     }
-
-                    var lastGood: CGImage?
-                    for i in 0 ..< targetCount {
-                        if let img = slots[i] { lastGood = img } else { slots[i] = lastGood }
+                    let progress = (Double(i) + 0.5) / Double(targetCount)
+                    let time = CMTime(seconds: totalSeconds * progress, preferredTimescale: 600)
+                    if let cg = try? gen.copyCGImage(at: time, actualTime: nil) {
+                        slots[i] = cg
                     }
-                    var nextGood: CGImage?
-                    for i in stride(from: targetCount - 1, through: 0, by: -1) {
-                        if let img = slots[i] { nextGood = img } else { slots[i] = nextGood }
-                    }
-                    continuation.resume(returning: slots.compactMap { $0 })
                 }
             }
-        }
+            guard !Task.isCancelled else { return [] }
 
-        guard !isPerformanceWorkClosed else { return }
+            var lastGood: CGImage?
+            for i in 0 ..< targetCount {
+                if let img = slots[i] { lastGood = img } else { slots[i] = lastGood }
+            }
+            var nextGood: CGImage?
+            for i in stride(from: targetCount - 1, through: 0, by: -1) {
+                if let img = slots[i] { nextGood = img } else { slots[i] = nextGood }
+            }
+            return slots.compactMap { $0 }
+        }
+        frameExtractionTask = Task { _ = await workTask.value }
+        let cgImages = await withTaskCancellationHandler {
+            await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
+        frameExtractionTask = nil
+
+        guard !Task.isCancelled, !isPerformanceWorkClosed, !cgImages.isEmpty else { return }
         frameThumbnails = cgImages.map { NSImage(cgImage: $0, size: NSSize(width: 120, height: 68)) }
     }
 
@@ -1051,6 +1146,11 @@ final class VideoEditorState: ObservableObject {
 
     func selectClip(id: UUID?) {
         selectedClipId = id
+        if id != nil {
+            selectedZoomId = nil
+            selectedTransitionId = nil
+            selectedSpeedId = nil
+        }
         updateClipActionAvailability()
     }
 
@@ -1108,6 +1208,7 @@ final class VideoEditorState: ObservableObject {
         var nextClips = clips
         nextClips.remove(at: index)
         clips = nextClips
+        reconcileEffectsToTimelineDuration()
         recordAction(.removeClip(clip: clip, index: index))
         selectedClipId = clips.indices.contains(index) ? clips[index].id : clips.last?.id
         let structuralDuration = CMTimeGetSeconds(timelineDuration)
@@ -1128,8 +1229,74 @@ final class VideoEditorState: ObservableObject {
         let clip = next.remove(at: from)
         next.insert(clip, at: target)
         clips = next
+        reconcileEffectsToTimelineDuration()
         recordAction(.moveClip(id: id, fromIndex: from, toIndex: target))
         updateClipActionAvailability()
+    }
+
+    private func reconcileEffectsToTimelineDuration() {
+        let total = CMTimeGetSeconds(timelineDuration)
+        guard total.isFinite, total > 0 else { return }
+
+        if !zoomSegments.isEmpty {
+            let reconciledZooms: [ZoomSegment] = zoomSegments.compactMap { seg in
+                guard seg.startTime < total - 0.01 else { return nil }
+                if seg.endTime <= total + 0.001 { return seg }
+                let avail = total - seg.startTime
+                if avail >= ZoomSegment.minDuration {
+                    var copy = seg
+                    copy.duration = avail
+                    return copy
+                }
+                return total >= ZoomSegment.minDuration ? seg.clamped(to: total) : nil
+            }
+            if reconciledZooms != zoomSegments {
+                zoomSegments = reconciledZooms
+                if let sel = selectedZoomId, !zoomSegments.contains(where: { $0.id == sel }) {
+                    selectedZoomId = nil
+                }
+            }
+        }
+
+        if !speedSegments.isEmpty {
+            let reconciledSpeeds: [SpeedSegment] = speedSegments.compactMap { seg in
+                guard seg.startTime < total - 0.01 else { return nil }
+                if seg.endTime <= total + 0.001 { return seg }
+                let avail = total - seg.startTime
+                if avail >= SpeedSegment.minDuration {
+                    var copy = seg
+                    copy.duration = avail
+                    return copy
+                }
+                return total >= SpeedSegment.minDuration ? seg.clamped(to: total) : nil
+            }
+            if reconciledSpeeds != speedSegments {
+                speedSegments = reconciledSpeeds
+                if let sel = selectedSpeedId, !speedSegments.contains(where: { $0.id == sel }) {
+                    selectedSpeedId = nil
+                }
+            }
+        }
+
+        if !transitions.isEmpty {
+            let reconciledTransitions: [VideoTransitionSegment] = transitions.compactMap { seg in
+                guard seg.startTime < total - 0.01 else { return nil }
+                if seg.endTime <= total + 0.001 { return seg }
+                let avail = total - seg.startTime
+                if avail >= VideoTransitionSegment.minDuration {
+                    var copy = seg
+                    copy.duration = min(avail, VideoTransitionSegment.maxDuration)
+                    return copy
+                }
+                return total >= VideoTransitionSegment.minDuration ? seg.clamped(to: total) : nil
+            }
+            if reconciledTransitions != transitions {
+                transitions = reconciledTransitions
+                if let sel = selectedTransitionId, !transitions.contains(where: { $0.id == sel }) {
+                    selectedTransitionId = nil
+                }
+            }
+        }
     }
 
     func moveClip(id: UUID, by delta: Int) {
@@ -1146,13 +1313,14 @@ final class VideoEditorState: ObservableObject {
         let old = clips[index]
         guard sourceStart != nil || sourceEnd != nil else { return }
 
+        let effMinDur = min(TimelineClip.minDuration, old.slotDuration)
         var newStart = sourceStart ?? old.sourceStart
         var newEnd = sourceEnd ?? old.sourceEnd
         if sourceStart != nil {
-            newStart = max(old.slotStart, min(newStart, newEnd - TimelineClip.minDuration))
+            newStart = max(old.slotStart, min(newStart, newEnd - effMinDur))
         }
         if sourceEnd != nil {
-            newEnd = min(old.slotEnd, max(newEnd, newStart + TimelineClip.minDuration))
+            newEnd = min(old.slotEnd, max(newEnd, newStart + effMinDur))
         }
 
         let new = TimelineClip(
@@ -1195,9 +1363,17 @@ final class VideoEditorState: ObservableObject {
         let std = url.standardizedFileURL
         let loaded = AVURLAsset(url: std)
         do {
+            let videoTracks = try await loaded.loadTracks(withMediaType: .video)
+            guard !videoTracks.isEmpty else {
+                showNotice("无法插入：所选文件不包含有效视频轨道")
+                return nil
+            }
             let assetDuration = try await loaded.load(.duration)
             let seconds = CMTimeGetSeconds(assetDuration)
-            guard seconds > TimelineClip.minDuration else { return nil }
+            guard seconds.isFinite, seconds >= TimelineClip.minDuration else {
+                showNotice("无法插入：视频片段时长不足 \(String(format: "%.1fs", TimelineClip.minDuration))")
+                return nil
+            }
             clipAssets[std] = loaded
             let clip = TimelineClip(source: .file(url: std), sourceDuration: seconds)
             let target = max(0, min(index ?? insertionIndexAtPlayhead, clips.count))
@@ -1206,9 +1382,13 @@ final class VideoEditorState: ObservableObject {
             clips = next
             recordAction(.addClip(clip: clip, index: target))
             selectedClipId = clip.id
+            selectedZoomId = nil
+            selectedTransitionId = nil
+            selectedSpeedId = nil
             updateClipActionAvailability()
             return clip.id
         } catch {
+            showNotice("无法读取视频片段：\(error.localizedDescription)")
             return nil
         }
     }
@@ -1340,7 +1520,7 @@ final class VideoEditorState: ObservableObject {
             duration: duration ?? seg.duration
            ) {
             seg.startTime = resolved.startTime
-            if duration != nil { seg.duration = resolved.duration }
+            seg.duration = resolved.duration
         }
         if let zoomLevel {
             seg.zoomLevel = max(ZoomSegment.minZoomLevel, min(zoomLevel, ZoomSegment.maxZoomLevel))
@@ -1486,14 +1666,18 @@ final class VideoEditorState: ObservableObject {
         var new = old
         if let rate { new.rate = SpeedSegment.clampRate(rate) }
         if let isEnabled { new.isEnabled = isEnabled }
-        if startTime != nil || duration != nil {
-            guard let resolved = resolvedSpeedSegment(
-                id: id,
-                startTime: startTime ?? old.startTime,
-                duration: duration ?? old.duration
-            ) else { return }
-            new.startTime = resolved.startTime
-            new.duration = resolved.duration
+        let enablingFromDisabled = (isEnabled == true && !old.isEnabled)
+        if startTime != nil || duration != nil || enablingFromDisabled {
+            let targetStart = startTime ?? old.startTime
+            let targetDur = duration ?? old.duration
+            guard let range = clampedSpeedRange(targetStart ... (targetStart + max(0, targetDur)), excluding: id) else {
+                if enablingFromDisabled {
+                    showNotice("该变速区间与已有变速区重叠，无法启用")
+                }
+                return
+            }
+            new.startTime = range.start
+            new.duration = range.duration
         }
         guard new != old else { return }
         speedSegments[index] = new
@@ -1670,6 +1854,12 @@ final class VideoEditorState: ObservableObject {
 
     private func applySecondaryPlayerGain(to targetPlayer: AVPlayer?, volume: Double) {
         guard let targetPlayer else { return }
+        let key = ObjectIdentifier(targetPlayer)
+        secondaryGainTasks[key]?.cancel()
+        secondaryGainTasks.removeValue(forKey: key)
+        let rev = (secondaryGainRevisions[key] ?? 0) &+ 1
+        secondaryGainRevisions[key] = rev
+
         let clamped = Float(max(0.0, min(2.0, volume)))
         if clamped <= 1.01 {
             targetPlayer.volume = clamped
@@ -1679,9 +1869,13 @@ final class VideoEditorState: ObservableObject {
         targetPlayer.volume = 1.0
         guard let item = targetPlayer.currentItem else { return }
         let itemAsset = item.asset
-        Task { @MainActor [weak self] in
+        secondaryGainTasks[key] = Task { @MainActor [weak self] in
             let tracks = (try? await itemAsset.loadTracks(withMediaType: .audio)) ?? []
-            guard let self, !self.isPerformanceWorkClosed, targetPlayer.currentItem === item else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  !self.isPerformanceWorkClosed,
+                  self.secondaryGainRevisions[key] == rev,
+                  targetPlayer.currentItem === item else { return }
             let mix = AVMutableAudioMix()
             mix.inputParameters = tracks.map { track in
                 let p = AVMutableAudioMixInputParameters(track: track)
@@ -1693,6 +1887,11 @@ final class VideoEditorState: ObservableObject {
     }
 
     private func syncEffectiveMuteAndVolumes() {
+        audioMixRevision &+= 1
+        let rev = audioMixRevision
+        audioMixTask?.cancel()
+        audioMixTask = nil
+
         let comparing = isComparingOriginal
         if comparing {
             player.isMuted = isMuted
@@ -1704,13 +1903,14 @@ final class VideoEditorState: ObservableObject {
         }
 
         let fxActive = originalAudioSettings.hasPitchOrEffect && processedOrigPlayer != nil
-        let effectiveMute = isMuted || originalAudioSettings.isMuted || exportSettings.audioMode == .mute
+        let globalMute = isMuted || exportSettings.audioMode == .mute
+        let effectiveMute = globalMute || originalAudioSettings.isMuted
         player.isMuted = effectiveMute || fxActive
         processedOrigPlayer?.isMuted = effectiveMute || !fxActive
         applySecondaryPlayerGain(to: processedOrigPlayer, volume: originalAudioSettings.volume)
 
         if let bgm = backgroundMusic {
-            bgmPlayer?.isMuted = bgm.settings.isMuted
+            bgmPlayer?.isMuted = globalMute || bgm.settings.isMuted
             applySecondaryPlayerGain(to: bgmPlayer, volume: bgm.settings.volume)
         }
 
@@ -1726,9 +1926,13 @@ final class VideoEditorState: ObservableObject {
         let assetSnapshot = itemSnapshot?.asset ?? asset
         let settingsSnapshot = exportSettings
         let rolesSnapshot = audioTrackRoles
-        Task { @MainActor [weak self] in
+        audioMixTask = Task { @MainActor [weak self] in
             let tracks = (try? await assetSnapshot.loadTracks(withMediaType: .audio)) ?? []
-            guard let self, player.currentItem === itemSnapshot else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  !self.isPerformanceWorkClosed,
+                  self.audioMixRevision == rev,
+                  self.player.currentItem === itemSnapshot else { return }
             let mix = AVMutableAudioMix()
             let resolvedRoles = rolesSnapshot.count == tracks.count
                 ? rolesSnapshot
@@ -1741,15 +1945,37 @@ final class VideoEditorState: ObservableObject {
                 param.setVolume(min(2.0, baseVol * origVol), at: .zero)
                 return param
             }
-            player.currentItem?.audioMix = mix
+            self.player.currentItem?.audioMix = mix
         }
     }
 
     private func syncSecondaryAudioPlayers() {
         syncEffectiveMuteAndVolumes()
         if isPlaying && !isComparingOriginal {
-            processedOrigPlayer?.play()
-            bgmPlayer?.play()
+            let activeRate = currentPreviewRate(at: currentTime)
+            if let proc = processedOrigPlayer {
+                proc.currentItem?.audioTimePitchAlgorithm = .spectral
+                proc.defaultRate = activeRate
+                if proc.rate == 0 {
+                    proc.play()
+                }
+                if abs(proc.rate - activeRate) > 0.01 {
+                    proc.rate = activeRate
+                }
+            }
+            if let bgmP = bgmPlayer, let bgm = backgroundMusic {
+                let seqSec = max(0, CMTimeGetSeconds(currentTime))
+                let outSec = previewOutputTime(atTimeline: seqSec) ?? seqSec
+                let canPlayBGM = bgm.loop || outSec < bgm.durationSeconds - 0.02
+                if canPlayBGM {
+                    bgmP.defaultRate = 1.0
+                    if bgmP.rate == 0 {
+                        bgmP.play()
+                    }
+                } else {
+                    bgmP.pause()
+                }
+            }
         } else {
             processedOrigPlayer?.pause()
             bgmPlayer?.pause()
@@ -1758,12 +1984,19 @@ final class VideoEditorState: ObservableObject {
 
     private func syncSecondaryAudioTimes(to sequenceSeconds: TimeInterval) {
         let clamped = max(0, sequenceSeconds)
-        processedOrigPlayer?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if let proc = processedOrigPlayer {
+            let origTarget = sourceContext(atSequence: clamped)?.sourceTime ?? clamped
+            proc.seek(to: CMTime(seconds: origTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         if let bgmPlayer, let bgm = backgroundMusic, bgm.durationSeconds > 0.05 {
+            let outSec = max(0, previewOutputTime(atTimeline: clamped) ?? clamped)
             let pos = bgm.loop
-                ? clamped.truncatingRemainder(dividingBy: bgm.durationSeconds)
-                : min(clamped, bgm.durationSeconds)
+                ? outSec.truncatingRemainder(dividingBy: bgm.durationSeconds)
+                : min(outSec, bgm.durationSeconds)
             bgmPlayer.seek(to: CMTime(seconds: pos, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+            if !bgm.loop && outSec >= bgm.durationSeconds - 0.02 {
+                bgmPlayer.pause()
+            }
         }
     }
 
@@ -1784,6 +2017,12 @@ final class VideoEditorState: ObservableObject {
             return
         }
 
+        guard hasOriginalAudioTrack else {
+            isProcessingAudioFX = false
+            showNotice("当前视频不含原声音轨，无法应用原声变调/变声")
+            return
+        }
+
         let targetSettings = originalAudioSettings
         let srcURL = sourceURL
         isProcessingAudioFX = true
@@ -1801,6 +2040,7 @@ final class VideoEditorState: ObservableObject {
                 }
                 self.processedOrigTempURL = fxURL
                 let fxPlayer = AVPlayer(url: fxURL)
+                fxPlayer.currentItem?.audioTimePitchAlgorithm = .spectral
                 self.processedOrigPlayer = fxPlayer
                 self.isProcessingAudioFX = false
                 self.syncSecondaryAudioTimes(to: CMTimeGetSeconds(self.currentTime))
@@ -1831,7 +2071,13 @@ final class VideoEditorState: ObservableObject {
             || abs((oldValue?.settings.pitchSemitones ?? 0) - bgm.settings.pitchSemitones) > 0.02
             || oldValue?.settings.voicePreset != bgm.settings.voicePreset
         guard needsReload else {
-            syncEffectiveMuteAndVolumes()
+            let loopEnabledNow = (oldValue?.loop == false && bgm.loop)
+            if loopEnabledNow {
+                syncSecondaryAudioTimes(to: CMTimeGetSeconds(currentTime))
+                syncSecondaryAudioPlayers()
+            } else {
+                syncEffectiveMuteAndVolumes()
+            }
             return
         }
 
@@ -1908,7 +2154,53 @@ final class VideoEditorState: ObservableObject {
     }
 
     func refreshPreviewPictureFilterComposition() {
+        pictureFilterRevision &+= 1
+        let rev = pictureFilterRevision
+        pictureFilterBuildTask?.cancel()
+        pictureFilterBuildTask = nil
+
         guard !isGIF, let item = player.currentItem else { return }
+
+        // 多源混向变速预览项必须保留分轨方向合成器，即使无调色滤镜也需应用分轨方向
+        if item === speedPreviewItem, let ctx = speedPreviewCompositorContext {
+            let adj = isComparingOriginal ? ColorAdjustments() : colorAdjustments
+            let filter = isComparingOriginal ? FilterSettings() : filterSettings
+            pictureFilterBuildTask = Task { @MainActor [weak self] in
+                let compositor = ZoomCompositor(
+                    zooms: [],
+                    transitions: [],
+                    autoFocusPaths: [:],
+                    renderSize: ctx.renderSize,
+                    frameDuration: ctx.frameDuration,
+                    transitionDuration: ZoomCalculator.defaultTransitionDuration,
+                    backgroundStyle: .none,
+                    backgroundPadding: 0,
+                    cornerRadius: 0,
+                    shadowIntensity: 0,
+                    alignment: .center,
+                    colorAdjustments: adj,
+                    filterSettings: filter
+                )
+                let vc = try? await compositor.createVideoComposition(
+                    for: ctx.composition,
+                    timeRange: CMTimeRange(start: .zero, duration: ctx.composition.duration),
+                    sourcePreferredTransform: ctx.primaryTransform,
+                    clipSegments: ctx.clipSegments,
+                    trackTransforms: ctx.trackTransforms
+                )
+                guard !Task.isCancelled,
+                      let self,
+                      !self.isPerformanceWorkClosed,
+                      self.pictureFilterRevision == rev,
+                      self.player.currentItem === item else { return }
+                item.videoComposition = vc
+                if !self.isPlaying {
+                    await self.player.seek(to: self.player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+            }
+            return
+        }
+
         if isComparingOriginal || (colorAdjustments.isDefault && filterSettings.isDefault) {
             if item.videoComposition != nil {
                 item.videoComposition = nil
@@ -1921,7 +2213,7 @@ final class VideoEditorState: ObservableObject {
         let adj = colorAdjustments
         let filter = filterSettings
         let itemAsset = item.asset
-        Task { @MainActor [weak self] in
+        pictureFilterBuildTask = Task { @MainActor [weak self] in
             let vc = try? await AVVideoComposition.videoComposition(with: itemAsset) { request in
                 var img = request.sourceImage.clampedToExtent()
                 if !adj.isDefault {
@@ -1932,7 +2224,12 @@ final class VideoEditorState: ObservableObject {
                 }
                 request.finish(with: img.cropped(to: request.sourceImage.extent), context: nil)
             }
-            guard let self, self.player.currentItem === item, !self.isComparingOriginal else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  !self.isPerformanceWorkClosed,
+                  self.pictureFilterRevision == rev,
+                  self.player.currentItem === item,
+                  !self.isComparingOriginal else { return }
             item.videoComposition = vc
             if !self.isPlaying {
                 await self.player.seek(to: self.player.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -1941,8 +2238,8 @@ final class VideoEditorState: ObservableObject {
     }
 
     func refreshPictureEditAssetsIfNeeded() {
-        guard !isGIF, !pictureAssetsLoaded else { return }
-        pictureAssetsLoaded = true
+        guard !isGIF, !pictureAssetsLoaded, !isLoadingPictureAssets else { return }
+        isLoadingPictureAssets = true
         let srcAsset = asset
         let atTime = player.currentTime()
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -1954,19 +2251,27 @@ final class VideoEditorState: ObservableObject {
                     cont.resume(returning: img)
                 }
             }
-            guard let cg = cgImage else { return }
+            guard let cg = cgImage else {
+                await MainActor.run { [weak self] in
+                    self?.isLoadingPictureAssets = false
+                }
+                return
+            }
             let ci = CIImage(cgImage: cg)
             let strips = ImagePipelineRenderer.shared.generateMasterScrubStrips(from: ci)
             let hist = ImagePipelineRenderer.shared.computeHistogram(from: ci)
             let filterThumbs = ImagePipelineRenderer.shared.generateFilterThumbnails(from: ci)
             await MainActor.run { [weak self] in
-                guard let self, !self.isPerformanceWorkClosed else { return }
+                guard let self else { return }
+                self.isLoadingPictureAssets = false
+                guard !self.isPerformanceWorkClosed else { return }
                 self.posterCIImage = ci
                 self.lightScrubStrip = strips.light
                 self.colorScrubStrip = strips.color
                 self.bwScrubStrip = strips.bw
                 self.histogramData = hist
                 self.filterThumbnails = filterThumbs
+                self.pictureAssetsLoaded = true
             }
         }
     }
@@ -2033,6 +2338,8 @@ final class VideoEditorState: ObservableObject {
         selectedTransitionId = seg.id
         selectedZoomId = nil
         selectedSpeedId = nil
+        isPictureEditPanelActive = false
+        activeTab = .zoom
         isTransitionTrackVisible = true
         recordAction(.addTransition(segment: seg))
         return seg.id
@@ -2263,6 +2570,7 @@ final class VideoEditorState: ObservableObject {
     private func updateUndoRedoState() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
+        updateHasUnsavedChanges()
     }
 
     // MARK: - 导出快照制作
@@ -2357,12 +2665,14 @@ final class VideoEditorState: ObservableObject {
     private func updateHasUnsavedChanges() {
         let clipsChanged = clips != initialClips
         let zoomChanged = !zoomSegments.isEmpty
+            || abs(zoomTransitionDuration - ZoomCalculator.defaultTransitionDuration) > 0.001
         let transitionChanged = !transitions.isEmpty
         let speedChanged = !speedSegments.isEmpty
         let bgChanged = backgroundStyle != .none
             || backgroundPadding > 0.5
             || backgroundShadowIntensity > 0.01
             || backgroundCornerRadius > 0.5
+            || backgroundAlignment != .center
             || backgroundAspectRatio != .auto
         let muteChanged = isMuted
         let audioChanged = !originalAudioSettings.isDefault || backgroundMusic != nil
@@ -2372,7 +2682,8 @@ final class VideoEditorState: ObservableObject {
             || exportSettings.audioMode != .keep
             || exportSettings.format != initialExportFormat
             || exportSettings.quality != defaultQuality
-        hasUnsavedChanges = clipsChanged
+        hasUnsavedChanges = canUndo
+            || clipsChanged
             || zoomChanged
             || transitionChanged
             || speedChanged
@@ -2413,6 +2724,7 @@ final class VideoEditorState: ObservableObject {
 
         guard !isGIF, hasSpeedSegments, !clips.isEmpty else {
             speedPreviewIsPreparing = false
+            speedPreviewCompositorContext = nil
             if speedPreviewItem != nil {
                 speedPreviewItem = nil
                 activeItemSource = nil
@@ -2439,55 +2751,139 @@ final class VideoEditorState: ObservableObject {
                 if debounce {
                     try await Task.sleep(nanoseconds: 120_000_000)
                 }
-                let item = try await makeSpeedPreviewItem(clips: clipsSnap, map: mapSnap)
+                let built = try await makeSpeedPreviewItem(clips: clipsSnap, map: mapSnap)
                 guard !Task.isCancelled, speedPreviewRevision == revision else { return }
-                speedPreviewItem = item
+                speedPreviewItem = built.item
+                speedPreviewCompositorContext = built.compositorContext
                 speedPreviewIsPreparing = false
                 activeItemSource = nil
-                player.replaceCurrentItem(with: item)
-                item.audioTimePitchAlgorithm = .spectral
+                player.replaceCurrentItem(with: built.item)
+                built.item.audioTimePitchAlgorithm = .spectral
                 syncPlayerAudioWithExportSettings()
                 refreshPreviewPictureFilterComposition()
                 seekPlayerInternally(to: CMTimeGetSeconds(currentTime))
+            } catch is CancellationError {
+                return
             } catch {
-                guard speedPreviewRevision == revision else { return }
+                guard !Task.isCancelled, speedPreviewRevision == revision else { return }
                 speedPreviewIsPreparing = false
                 speedPreviewBuildFailed = true
+                speedPreviewCompositorContext = nil
                 playbackState.setPlaying(false)
                 speedPreviewItem = nil
                 activeItemSource = nil
+                showNotice("变速预览构建失败，已回退原速预览：\(error.localizedDescription)")
                 seekPlayerInternally(to: CMTimeGetSeconds(currentTime))
             }
         }
     }
 
-    private func makeSpeedPreviewItem(clips clipsSnap: [TimelineClip], map: TimelineSequenceMap) async throws -> AVPlayerItem {
+    private func makeSpeedPreviewItem(
+        clips clipsSnap: [TimelineClip],
+        map: TimelineSequenceMap
+    ) async throws -> (item: AVPlayerItem, compositorContext: SpeedPreviewCompositorContext?) {
         let comp = AVMutableComposition()
-        guard let vTrack = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
-            throw VideoEditorExportError.exportSessionCreationFailed
-        }
         let primaryVideo = try await asset.loadTracks(withMediaType: .video).first
-        if let primaryVideo {
-            vTrack.preferredTransform = try await primaryVideo.load(.preferredTransform)
+        let primaryTransform = try await primaryVideo?.load(.preferredTransform) ?? .identity
+        let primaryNatural = try await primaryVideo?.load(.naturalSize) ?? naturalSize
+        let nominalFPS = try await primaryVideo?.load(.nominalFrameRate) ?? 30
+        let fps = max(10, min(120, Int(nominalFPS > 0 ? nominalFPS.rounded() : 30)))
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+
+        struct ClipTrackInfo {
+            let track: AVAssetTrack
+            let transform: CGAffineTransform
+            let size: CGSize
         }
-        var cursor = CMTime.zero
+        var sourceInfo: [TimelineClip.Source: ClipTrackInfo] = [:]
+        if let primaryVideo {
+            sourceInfo[.primary] = ClipTrackInfo(track: primaryVideo, transform: primaryTransform, size: primaryNatural)
+        }
+        var orderedSources: [TimelineClip.Source] = []
         for clip in clipsSnap {
             try Task.checkCancellation()
-            let dur = CMTime(seconds: clip.duration, preferredTimescale: 600)
-            let range = CMTimeRange(start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600), duration: dur)
-            let src = clip.isPrimary ? primaryVideo : try await clipAsset(for: clip).loadTracks(withMediaType: .video).first
-            if let src {
-                try vTrack.insertTimeRange(range, of: src, at: cursor)
-            } else {
-                vTrack.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: dur))
+            if !orderedSources.contains(clip.source) {
+                orderedSources.append(clip.source)
             }
-            cursor = CMTimeAdd(cursor, dur)
+            if sourceInfo[clip.source] == nil {
+                if let tr = try await clipAsset(for: clip).loadTracks(withMediaType: .video).first {
+                    let tf = try await tr.load(.preferredTransform)
+                    let sz = try await tr.load(.naturalSize)
+                    sourceInfo[clip.source] = ClipTrackInfo(track: tr, transform: tf, size: sz)
+                }
+            }
         }
-        for span in map.spans.reversed() where abs(span.rate - 1.0) > 0.001 {
-            vTrack.scaleTimeRange(
-                CMTimeRange(start: CMTime(seconds: span.seqStart, preferredTimescale: 600), duration: CMTime(seconds: span.seqDuration, preferredTimescale: 600)),
-                toDuration: CMTime(seconds: span.scaledDuration, preferredTimescale: 600)
-            )
+
+        let isHeterogeneous = orderedSources.count > 1 || sourceInfo.values.contains { info in
+            abs(info.transform.a - primaryTransform.a) > 1e-3
+                || abs(info.transform.b - primaryTransform.b) > 1e-3
+                || abs(info.transform.c - primaryTransform.c) > 1e-3
+                || abs(info.transform.d - primaryTransform.d) > 1e-3
+                || abs(info.size.width - primaryNatural.width) > 1.0
+                || abs(info.size.height - primaryNatural.height) > 1.0
+        }
+
+        var compVideoTracks: [AVMutableCompositionTrack] = []
+        var trackTransforms: [CMPersistentTrackID: CGAffineTransform] = [:]
+        var rawEntries: [(seqStart: Double, seqEnd: Double, trackID: CMPersistentTrackID, preferredTransform: CGAffineTransform)] = []
+
+        if isHeterogeneous {
+            var trackBySource: [TimelineClip.Source: AVMutableCompositionTrack] = [:]
+            for src in orderedSources {
+                guard let vTrack = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    throw VideoEditorExportError.exportSessionCreationFailed
+                }
+                vTrack.preferredTransform = .identity
+                trackBySource[src] = vTrack
+                compVideoTracks.append(vTrack)
+                trackTransforms[vTrack.trackID] = sourceInfo[src]?.transform ?? primaryTransform
+            }
+            var cursor = CMTime.zero
+            for clip in clipsSnap {
+                try Task.checkCancellation()
+                let dur = CMTime(seconds: clip.duration, preferredTimescale: 600)
+                let range = CMTimeRange(start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600), duration: dur)
+                let seqStart = CMTimeGetSeconds(cursor)
+                let seqEnd = seqStart + clip.duration
+                for src in orderedSources {
+                    guard let dst = trackBySource[src] else { continue }
+                    if src == clip.source, let info = sourceInfo[src] {
+                        try dst.insertTimeRange(range, of: info.track, at: cursor)
+                        rawEntries.append((seqStart, seqEnd, dst.trackID, info.transform))
+                    } else if CMTimeCompare(dur, .zero) > 0 {
+                        dst.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: dur))
+                    }
+                }
+                cursor = CMTimeAdd(cursor, dur)
+            }
+        } else {
+            guard let vTrack = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw VideoEditorExportError.exportSessionCreationFailed
+            }
+            vTrack.preferredTransform = primaryTransform
+            var cursor = CMTime.zero
+            for clip in clipsSnap {
+                try Task.checkCancellation()
+                let dur = CMTime(seconds: clip.duration, preferredTimescale: 600)
+                let range = CMTimeRange(start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600), duration: dur)
+                if let info = sourceInfo[clip.source] {
+                    try vTrack.insertTimeRange(range, of: info.track, at: cursor)
+                } else if CMTimeCompare(dur, .zero) > 0 {
+                    vTrack.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: dur))
+                }
+                cursor = CMTimeAdd(cursor, dur)
+            }
+            compVideoTracks.append(vTrack)
+            trackTransforms[vTrack.trackID] = primaryTransform
+        }
+
+        for vTrack in compVideoTracks {
+            for span in map.spans.reversed() where abs(span.rate - 1.0) > 0.001 {
+                vTrack.scaleTimeRange(
+                    CMTimeRange(start: CMTime(seconds: span.seqStart, preferredTimescale: 600), duration: CMTime(seconds: span.seqDuration, preferredTimescale: 600)),
+                    toDuration: CMTime(seconds: span.scaledDuration, preferredTimescale: 600)
+                )
+            }
         }
 
         let primaryAudios = try await asset.loadTracks(withMediaType: .audio)
@@ -2525,7 +2921,54 @@ final class VideoEditorState: ObservableObject {
                 comp.removeTrack(aTrack)
             }
         }
-        return AVPlayerItem(asset: comp)
+
+        let playerItem = AVPlayerItem(asset: comp)
+        var compositorContext: SpeedPreviewCompositorContext? = nil
+        if isHeterogeneous {
+            let safeRenderSize = (naturalSize.width > 1 && naturalSize.height > 1)
+                ? ExportSettings.evenDimensions(naturalSize)
+                : ExportSettings.evenDimensions(CGSize(width: abs(primaryNatural.applying(primaryTransform).width), height: abs(primaryNatural.applying(primaryTransform).height)))
+            let clipSegments = rawEntries.map {
+                CompositorClipSegment(
+                    startTime: map.toOutput($0.seqStart),
+                    endTime: map.toOutput($0.seqEnd),
+                    trackID: $0.trackID,
+                    preferredTransform: $0.preferredTransform
+                )
+            }
+            let ctx = SpeedPreviewCompositorContext(
+                composition: comp,
+                primaryTransform: primaryTransform,
+                clipSegments: clipSegments,
+                trackTransforms: trackTransforms,
+                frameDuration: frameDuration,
+                renderSize: safeRenderSize
+            )
+            compositorContext = ctx
+            let compositor = ZoomCompositor(
+                zooms: [],
+                transitions: [],
+                autoFocusPaths: [:],
+                renderSize: safeRenderSize,
+                frameDuration: frameDuration,
+                transitionDuration: ZoomCalculator.defaultTransitionDuration,
+                backgroundStyle: .none,
+                backgroundPadding: 0,
+                cornerRadius: 0,
+                shadowIntensity: 0,
+                alignment: .center,
+                colorAdjustments: isComparingOriginal ? ColorAdjustments() : colorAdjustments,
+                filterSettings: isComparingOriginal ? FilterSettings() : filterSettings
+            )
+            playerItem.videoComposition = try await compositor.createVideoComposition(
+                for: comp,
+                timeRange: CMTimeRange(start: .zero, duration: comp.duration),
+                sourcePreferredTransform: primaryTransform,
+                clipSegments: clipSegments,
+                trackTransforms: trackTransforms
+            )
+        }
+        return (playerItem, compositorContext)
     }
 
     private func currentPreviewRate(at time: CMTime) -> Float {
@@ -2540,12 +2983,15 @@ final class VideoEditorState: ObservableObject {
         player.defaultRate = target
         if startPlayback || player.rate == 0 {
             player.play()
-            if !isComparingOriginal {
-                processedOrigPlayer?.play()
-                bgmPlayer?.play()
-            }
+            syncSecondaryAudioPlayers()
         } else if abs(player.rate - target) > 0.001 {
             player.rate = target
+            if let proc = processedOrigPlayer, proc.rate > 0 {
+                let activeRate = currentPreviewRate(at: currentTime)
+                if abs(proc.rate - activeRate) > 0.01 {
+                    proc.rate = activeRate
+                }
+            }
         }
     }
 
@@ -2746,7 +3192,12 @@ final class VideoEditorState: ObservableObject {
     private func handlePlaybackTick(itemTime: Double) {
         guard !speedPreviewIsPreparing else { return }
         if speedPreviewItem === player.currentItem {
-            if itemTime >= sequenceMap.outputDuration - 0.01 {
+            let outDur = sequenceMap.outputDuration
+            guard outDur > 0.02 else {
+                pauseAtPendingPosition()
+                return
+            }
+            if itemTime >= outDur - 0.01 {
                 if isLooping {
                     seek(to: .zero)
                     play()
@@ -2758,6 +3209,13 @@ final class VideoEditorState: ObservableObject {
             }
             if let time = timelineTime(atPreviewOutput: itemTime) {
                 playbackState.setCurrentTime(time)
+                if isPlaying, !isComparingOriginal, let proc = processedOrigPlayer, proc.rate > 0 {
+                    let desiredRate = currentPreviewRate(at: time)
+                    if abs(proc.rate - desiredRate) > 0.01 {
+                        proc.defaultRate = desiredRate
+                        proc.rate = desiredRate
+                    }
+                }
                 updateClipActionAvailability()
             }
             return
@@ -2773,7 +3231,15 @@ final class VideoEditorState: ObservableObject {
             advanceToClip(after: placement)
             return
         }
-        playbackState.setCurrentTime(CMTime(seconds: placement.sequenceTime(atSource: itemTime), preferredTimescale: 600))
+        let nextTime = CMTime(seconds: placement.sequenceTime(atSource: itemTime), preferredTimescale: 600)
+        playbackState.setCurrentTime(nextTime)
+        if isPlaying, !isComparingOriginal, let proc = processedOrigPlayer, proc.rate > 0 {
+            let desiredRate = currentPreviewRate(at: nextTime)
+            if abs(proc.rate - desiredRate) > 0.01 {
+                proc.defaultRate = desiredRate
+                proc.rate = desiredRate
+            }
+        }
         updateClipActionAvailability()
     }
 
@@ -2782,7 +3248,7 @@ final class VideoEditorState: ObservableObject {
         player.pause()
         let nextIdx = placement.index + 1
         guard nextIdx < clips.count else {
-            if isLooping {
+            if isLooping && CMTimeGetSeconds(timelineDuration) > 0.02 {
                 seek(to: .zero)
                 play()
             } else {
@@ -2843,7 +3309,7 @@ final class VideoEditorState: ObservableObject {
                       let item = notification.object as? AVPlayerItem,
                       item === self.player.currentItem else { return }
                 if self.speedPreviewItem === item {
-                    if self.isLooping {
+                    if self.isLooping && self.sequenceMap.outputDuration > 0.02 {
                         self.seek(to: .zero)
                         self.play()
                     } else {

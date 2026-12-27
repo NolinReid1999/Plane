@@ -170,6 +170,20 @@ final class NativeCaptureEngine {
         showsCursor: Bool = false,
         includeOwnApp: Bool = false
     ) async throws -> [CGDirectDisplayID: FrozenDisplaySnapshot] {
+        try await captureDisplaySnapshots(
+            for: NSScreen.screens,
+            excludingWindowIDs: extraExcludedIDs,
+            showsCursor: showsCursor,
+            includeOwnApp: includeOwnApp
+        )
+    }
+
+    func captureDisplaySnapshots(
+        for screens: [NSScreen],
+        excludingWindowIDs extraExcludedIDs: Set<CGWindowID> = [],
+        showsCursor: Bool = false,
+        includeOwnApp: Bool = false
+    ) async throws -> [CGDirectDisplayID: FrozenDisplaySnapshot] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let ownExcluded = Self.excludedOwnWindowNumbers(includeOwnApp: includeOwnApp)
         var excludedWindows = content.windows.filter { win in
@@ -178,7 +192,7 @@ final class NativeCaptureEngine {
         excludedWindows.append(contentsOf: Self.desktopDecorationWindows(in: content))
 
         var result: [CGDirectDisplayID: FrozenDisplaySnapshot] = [:]
-        for screen in NSScreen.screens {
+        for screen in screens {
             guard let displayID = screen.cgDisplayID,
                   let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
                 continue
@@ -250,10 +264,13 @@ final class NativeCaptureEngine {
             bounds: NSScreen.screens.reduce(CGRect.null) { $0.union($1.frame) }
         )
         let prefs = CapturePreferences.shared
-        // 若用户配置了隐藏自身窗口、桌面图标或桌面小组件，改用带 SCContentFilter 的全屏快照精准裁切，确保实时区域截图同样遵循过滤偏好
+        // 若用户配置了隐藏自身窗口、桌面图标或桌面小组件，仅捕获选区命中的目标显示器快照并精准裁切，避免全屏多显示器无谓全分辨率截屏
         let needsWindowFiltering = !prefs.includeOwnAppInCapture || prefs.hideDesktopIcons || prefs.hideDesktopWidgets
         if needsWindowFiltering, let screen = primaryScreen, let displayID = screen.cgDisplayID {
-            let snapshots = try await captureAllDisplaySnapshots(
+            let intersectingScreens = NSScreen.screens.filter { $0.frame.intersects(alignedAppKit) }
+            let targetScreens = intersectingScreens.isEmpty ? [screen] : intersectingScreens
+            let snapshots = try await captureDisplaySnapshots(
+                for: targetScreens,
                 showsCursor: showsCursor,
                 includeOwnApp: prefs.includeOwnAppInCapture
             )

@@ -995,8 +995,20 @@ final class ImageCacheService {
         }
     }
 
+    private func isValidExportData(_ data: Data, mediaKind: MediaKind) -> Bool {
+        guard !data.isEmpty else { return false }
+        if mediaKind == .image {
+            guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+                  CGImageSourceGetCount(src) > 0 else {
+                return false
+            }
+        }
+        return true
+    }
+
     func exportEntryData(for entry: PhotoEntry, fallbackCGImage: CGImage? = nil) -> (data: Data, fileName: String, utType: UTType)? {
         if let url = entry.url, let data = try? Data(contentsOf: url) {
+            guard isValidExportData(data, mediaKind: entry.mediaKind) else { return nil }
             let ext = url.pathExtension
             let ut = UTType(filenameExtension: ext) ?? .jpeg
             return (data, url.lastPathComponent, ut)
@@ -1014,7 +1026,7 @@ final class ImageCacheService {
                     outData = data
                     outUTI = dataUTI
                 }
-                if let outData {
+                if let outData, isValidExportData(outData, mediaKind: entry.mediaKind) {
                     let ut = outUTI.flatMap { UTType($0) } ?? .jpeg
                     let preferredExt = ut.preferredFilenameExtension ?? "jpg"
                     let baseTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1036,8 +1048,10 @@ final class ImageCacheService {
             if let dest = CGImageDestinationCreateWithData(mutable, UTType.png.identifier as CFString, 1, nil) {
                 CGImageDestinationAddImage(dest, cg, nil)
                 if CGImageDestinationFinalize(dest) {
+                    let out = mutable as Data
+                    guard !out.isEmpty else { return nil }
                     let clean = entry.title.isEmpty ? "Plane_Image" : (entry.title as NSString).deletingPathExtension
-                    return (mutable as Data, "\(clean.isEmpty ? "Plane_Image" : clean).png", .png)
+                    return (out, "\(clean.isEmpty ? "Plane_Image" : clean).png", .png)
                 }
             }
         }
@@ -1276,7 +1290,7 @@ final class ImagePipelineRenderer {
             blend.setValue(scaledMask, forKey: kCIInputMaskImageKey)
             guard let output = blend.outputImage?.cropped(to: normalized.extent) else { return nil }
 
-            let shouldCrop = autoCrop ?? UserDefaults.standard.bool(forKey: "LiteView.capture.backgroundCutoutAutoCrop")
+            let shouldCrop = autoCrop ?? ((UserDefaults.standard.object(forKey: "LiteView.capture.backgroundCutoutAutoCrop") as? Bool) ?? true)
             if shouldCrop, let box = boundingBox, box.width > 4, box.height > 4 {
                 let cropped = output.cropped(to: box)
                 return normalizeOrigin(cropped)
@@ -1526,7 +1540,12 @@ final class ImagePipelineRenderer {
                     image = monoOut
                 }
             }
-            if adj.bwGrain > 0.005, let noiseBase = CIFilter.randomGenerator().outputImage?.cropped(to: ext) {
+            if adj.bwGrain > 0.005, let rawNoise = CIFilter.randomGenerator().outputImage {
+                let grainScale = max(1.0, min(ext.width, ext.height) / 1080.0)
+                let scaledNoise = grainScale > 1.01
+                    ? rawNoise.transformed(by: CGAffineTransform(scaleX: grainScale, y: grainScale))
+                    : rawNoise
+                let noiseBase = scaledNoise.cropped(to: ext)
                 let grayMatrix = CIFilter.colorMatrix()
                 grayMatrix.inputImage = noiseBase
                 let amt = CGFloat(adj.bwGrain * 0.18)
@@ -1565,7 +1584,8 @@ final class ImagePipelineRenderer {
 
         // 9. 锐化（强度 / 边缘 / 衰减）
         if adj.sharpenEnabled && adj.sharpenIntensity > 0.001 {
-            let radius = Float(0.6 + adj.sharpenEdges * 2.8)
+            let dimScale = max(0.5, min(4.0, Double(min(ext.width, ext.height)) / 1080.0))
+            let radius = Float((0.6 + adj.sharpenEdges * 2.8) * dimScale)
             let intensityFactor = Float(adj.sharpenIntensity * (1.2 + (1.0 - adj.sharpenFalloff) * 0.9))
             let um = CIFilter.unsharpMask()
             um.inputImage = image.clampedToExtent()
@@ -2213,8 +2233,11 @@ final class ImagePipelineRenderer {
         if let direct = ciImage.cgImage {
             return direct
         }
-        let cg = context.createCGImage(ciImage, from: ciImage.extent)
+        let ctx = context
+        let cg = ctx.createCGImage(ciImage, from: ciImage.extent)
+        contextLock.lock()
         _context?.clearCaches()
+        contextLock.unlock()
         return cg
     }
 
@@ -2270,7 +2293,13 @@ final class ImagePipelineRenderer {
 
         let w = baseCG.width
         let h = baseCG.height
-        let cs = CGColorSpaceCreateDeviceRGB()
+        let fallbackCS = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let cs: CGColorSpace = {
+            if let space = baseCG.colorSpace, space.model == .rgb, space.supportsOutput {
+                return space
+            }
+            return fallbackCS
+        }()
         guard let ctx = CGContext(
             data: nil,
             width: w,
@@ -2278,6 +2307,14 @@ final class ImagePipelineRenderer {
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) ?? CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: fallbackCS,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             return baseCG
@@ -2430,16 +2467,49 @@ final class ImagePipelineRenderer {
             }
         }
 
+        if let cs = cgImage.colorSpace, cs.model == .rgb, cs.supportsOutput,
+           let preserved = context.createCGImage(ci, from: targetExtent, format: .RGBA8, colorSpace: cs) {
+            return preserved
+        }
         return context.createCGImage(ci, from: targetExtent)
     }
 
-    /// 成熟编码与压缩管线：支持画质控制、元数据移除与二分法目标体积压缩（自动按需协同缩放像素确保不超过目标 KB）
+    private func extractPreservedMetadata(from sourceURL: URL?) -> [CFString: Any]? {
+        guard let sourceURL,
+              let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+              let rawProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
+            return nil
+        }
+        var kept: [CFString: Any] = [:]
+        if let exif = rawProps[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            var mutableExif = exif
+            mutableExif.removeValue(forKey: kCGImagePropertyExifPixelXDimension)
+            mutableExif.removeValue(forKey: kCGImagePropertyExifPixelYDimension)
+            kept[kCGImagePropertyExifDictionary] = mutableExif
+        }
+        if let gps = rawProps[kCGImagePropertyGPSDictionary] {
+            kept[kCGImagePropertyGPSDictionary] = gps
+        }
+        if let tiff = rawProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            var mutableTiff = tiff
+            mutableTiff[kCGImagePropertyTIFFOrientation] = 1
+            kept[kCGImagePropertyTIFFDictionary] = mutableTiff
+        }
+        if let iptc = rawProps[kCGImagePropertyIPTCDictionary] {
+            kept[kCGImagePropertyIPTCDictionary] = iptc
+        }
+        kept[kCGImagePropertyOrientation] = 1
+        return kept
+    }
+
+    /// 成熟编码与压缩管线：支持画质控制、元数据保留/移除与二分法目标体积压缩（自动按需协同缩放像素确保不超过目标 KB）
     func encodeWithOutputSpec(
         cgImage: CGImage,
         preferredExtension: String?,
         defaultFormat: CaptureImageFormat,
         defaultQuality: Double,
-        spec: ImageOutputSpec
+        spec: ImageOutputSpec,
+        sourceURL: URL? = nil
     ) -> EncodedSpecOutput? {
         let resolvedFormat = resolveFormatDescriptor(
             preferredExtension: preferredExtension,
@@ -2447,6 +2517,7 @@ final class ImagePipelineRenderer {
             specFormat: spec.formatOption
         )
         let resizedCG = applyOutputSpecResize(to: cgImage, spec: spec)
+        let preservedMetadata: [CFString: Any]? = spec.stripMetadata ? nil : extractPreservedMetadata(from: sourceURL)
 
         if spec.compressionMode == .quality {
             let q = spec.hasCustomQuality ? spec.quality : defaultQuality
@@ -2454,7 +2525,8 @@ final class ImagePipelineRenderer {
                 from: resizedCG,
                 utTypeIdentifier: resolvedFormat.utTypeIdentifier,
                 quality: q,
-                stripMetadata: spec.stripMetadata
+                stripMetadata: spec.stripMetadata,
+                preservedMetadata: preservedMetadata
             )
             guard let data = encoded else { return nil }
             return EncodedSpecOutput(
@@ -2474,7 +2546,7 @@ final class ImagePipelineRenderer {
         for _ in 0..<5 {
             if resolvedFormat.isLossy {
                 // 先测试最高合理画质 0.95
-                if let highData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 0.95, stripMetadata: spec.stripMetadata) {
+                if let highData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 0.95, stripMetadata: spec.stripMetadata, preservedMetadata: preservedMetadata) {
                     let candidate = EncodedSpecOutput(
                         data: highData,
                         utTypeIdentifier: resolvedFormat.utTypeIdentifier,
@@ -2496,7 +2568,7 @@ final class ImagePipelineRenderer {
 
                 for _ in 0..<7 {
                     let mid = (low + high) * 0.5
-                    guard let attempt = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: mid, stripMetadata: spec.stripMetadata) else {
+                    guard let attempt = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: mid, stripMetadata: spec.stripMetadata, preservedMetadata: preservedMetadata) else {
                         break
                     }
                     if attempt.count <= targetBytes {
@@ -2519,7 +2591,7 @@ final class ImagePipelineRenderer {
                 }
 
                 // 即使最低质量仍超出上限，估算需要的边长缩放比继续缩小画幅（绝不反向拉伸细长边）
-                let floorData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 0.14, stripMetadata: spec.stripMetadata)
+                let floorData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 0.14, stripMetadata: spec.stripMetadata, preservedMetadata: preservedMetadata)
                 if let floorData {
                     bestFallbackOutput = EncodedSpecOutput(
                         data: floorData,
@@ -2542,7 +2614,7 @@ final class ImagePipelineRenderer {
                 workingCG = nextCG
             } else {
                 // PNG / TIFF 无损格式：只能通过等比缩减像素尺寸来控制文件体积
-                guard let curData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 1.0, stripMetadata: spec.stripMetadata) else {
+                guard let curData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 1.0, stripMetadata: spec.stripMetadata, preservedMetadata: preservedMetadata) else {
                     break
                 }
                 let currentOutput = EncodedSpecOutput(
@@ -2569,7 +2641,7 @@ final class ImagePipelineRenderer {
             }
         }
         if resolvedFormat.isLossy,
-           let lastData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 0.14, stripMetadata: spec.stripMetadata) {
+           let lastData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 0.14, stripMetadata: spec.stripMetadata, preservedMetadata: preservedMetadata) {
             let finalOut = EncodedSpecOutput(
                 data: lastData,
                 utTypeIdentifier: resolvedFormat.utTypeIdentifier,
@@ -2581,7 +2653,7 @@ final class ImagePipelineRenderer {
                 return finalOut
             }
         } else if !resolvedFormat.isLossy,
-                  let lastData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 1.0, stripMetadata: spec.stripMetadata) {
+                  let lastData = encodeData(from: workingCG, utTypeIdentifier: resolvedFormat.utTypeIdentifier, quality: 1.0, stripMetadata: spec.stripMetadata, preservedMetadata: preservedMetadata) {
             let finalOut = EncodedSpecOutput(
                 data: lastData,
                 utTypeIdentifier: resolvedFormat.utTypeIdentifier,
@@ -2628,13 +2700,19 @@ final class ImagePipelineRenderer {
         from cgImage: CGImage,
         utTypeIdentifier: String,
         quality: Double,
-        stripMetadata: Bool
+        stripMetadata: Bool,
+        preservedMetadata: [CFString: Any]? = nil
     ) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, utTypeIdentifier as CFString, 1, nil) else {
             return nil
         }
         var props: [CFString: Any] = [:]
+        if !stripMetadata, let preservedMetadata {
+            for (k, v) in preservedMetadata {
+                props[k] = v
+            }
+        }
         if utTypeIdentifier == UTType.jpeg.identifier || utTypeIdentifier == UTType.heic.identifier {
             props[kCGImageDestinationLossyCompressionQuality] = min(max(quality, 0.1), 1.0)
         }
@@ -2642,6 +2720,7 @@ final class ImagePipelineRenderer {
             props[kCGImagePropertyExifDictionary] = [:]
             props[kCGImagePropertyGPSDictionary] = [:]
             props[kCGImagePropertyTIFFDictionary] = [:]
+            props[kCGImagePropertyIPTCDictionary] = [:]
         }
         CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
@@ -2935,7 +3014,7 @@ enum AnnotationRenderer {
             let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanText.isEmpty else { break }
             let boxRect = rect(normRect)
-            let baseSize = max(12.0, sizeRatio * minEdge)
+            let baseSize = max(2.0, sizeRatio * minEdge)
             let weight: NSFont.Weight = style == .diagonal ? .bold : .semibold
             let font = NSFont(name: fontName, size: baseSize)
                 ?? NSFont.systemFont(ofSize: baseSize, weight: weight)
@@ -2955,7 +3034,7 @@ enum AnnotationRenderer {
 
             switch style {
             case .single:
-                let totalDeg = item.rotationDegrees + rotationDegrees
+                let totalDeg = item.effectiveShapeRotationDegrees
                 applyAnnotationRotation(in: ctx, rect: boxRect, degrees: totalDeg)
                 let drawOrigin = CGPoint(
                     x: boxRect.midX - textSize.width * 0.5,
@@ -2968,7 +3047,7 @@ enum AnnotationRenderer {
                     max(0.8, (drawRect.width * 0.72) / textSize.width),
                     max(0.8, (drawRect.height * 0.25) / textSize.height)
                 )
-                let diagSize = max(16.0, baseSize * scaleFactor)
+                let diagSize = max(2.0, baseSize * scaleFactor)
                 let diagFont = NSFont(name: fontName, size: diagSize)
                     ?? NSFont.systemFont(ofSize: diagSize, weight: .bold)
                 let diagAttr = NSAttributedString(string: cleanText, attributes: [
@@ -2988,10 +3067,11 @@ enum AnnotationRenderer {
                 let diag = hypot(drawRect.width, drawRect.height) * 0.75
                 let clampedDensity = max(0.4, min(2.2, density))
                 let spacingScale = 1.0 / clampedDensity
-                let baseGapX = max(42.0, baseSize * 1.4) * spacingScale
-                let baseGapY = max(44.0, baseSize * 1.6) * spacingScale
-                let stepX = max(textSize.width + max(10.0, baseGapX), textSize.width + 12.0)
-                let stepY = max(textSize.height + max(10.0, baseGapY), textSize.height + 12.0)
+                let baseGapX = max(2.0, baseSize * 1.4) * spacingScale
+                let baseGapY = max(2.0, baseSize * 1.6) * spacingScale
+                let minGap = max(2.0, baseSize * 0.35)
+                let stepX = max(textSize.width + baseGapX, textSize.width + minGap)
+                let stepY = max(textSize.height + baseGapY, textSize.height + minGap)
                 var row = 0
                 var y = -diag
                 while y <= diag {
@@ -3347,7 +3427,7 @@ enum AnnotationRenderer {
             guard len > 0 else { continue }
             let r = NSRange(location: loc, length: len)
 
-            let fontSizeForSpan = span.script == .normal ? pointSize : max(8.0, pointSize * 0.68)
+            let fontSizeForSpan = span.script == .normal ? pointSize : max(3.0, pointSize * 0.68)
             let spanFont = resolvedFont(
                 familyName: familyName,
                 size: fontSizeForSpan,

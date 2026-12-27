@@ -159,6 +159,7 @@ final class RecordingLiveAnnotationState: ObservableObject {
         if !hasPenStrokes {
             items.removeAll { Self.isEraserPixel($0.item) }
         }
+        syncNextStepNumber()
     }
 
     func clearAll() {
@@ -172,6 +173,7 @@ final class RecordingLiveAnnotationState: ObservableObject {
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(items)
         items = prev
+        syncNextStepNumber()
         syncUndoFlags()
     }
 
@@ -179,7 +181,13 @@ final class RecordingLiveAnnotationState: ObservableObject {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(items)
         items = next
+        syncNextStepNumber()
         syncUndoFlags()
+    }
+
+    private func syncNextStepNumber() {
+        let maxNum = items.compactMap { $0.item.stepNumberAttributes?.number }.max() ?? 0
+        nextStepNumber = maxNum + 1
     }
 
     @discardableResult
@@ -273,8 +281,8 @@ final class RecordingLiveAnnotationCanvasNSView: NSView, NSTextFieldDelegate {
         fadeTimer?.invalidate()
     }
 
-    func cancelPendingInteractions() {
-        commitActiveTextFieldIfNeeded(save: false)
+    func cancelPendingInteractions(commitActiveText: Bool = true) {
+        commitActiveTextFieldIfNeeded(save: commitActiveText)
         draftItem = nil
         dragStartNorm = nil
         curveDraftStart = nil
@@ -774,7 +782,7 @@ final class RecordingLiveAnnotationCanvasNSView: NSView, NSTextFieldDelegate {
         window?.makeFirstResponder(tf)
     }
 
-    private func commitActiveTextFieldIfNeeded(save: Bool) {
+    func commitActiveTextFieldIfNeeded(save: Bool) {
         guard let tf = activeTextField else { return }
         let text = tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let origin = activeTextOriginNorm ?? CGPoint(x: 0.5, y: 0.5)
@@ -899,8 +907,12 @@ final class RecordingLiveAnnotationOverlayWindow: NSPanel {
         cancellable = state.$isEnabled
             .combineLatest(state.$activeTool, state.$isClearElementToolActive)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _, _, _ in
-                self?.syncInteractivity()
+            .sink { [weak self] enabled, tool, isClear in
+                guard let self else { return }
+                if !enabled || isClear || tool != .text {
+                    self.canvasView.commitActiveTextFieldIfNeeded(save: true)
+                }
+                self.syncInteractivity()
             }
     }
 
@@ -926,7 +938,7 @@ final class RecordingLiveAnnotationOverlayWindow: NSPanel {
             makeFirstResponder(canvasView)
             NSCursor.crosshair.set()
         } else {
-            canvasView.cancelPendingInteractions()
+            canvasView.cancelPendingInteractions(commitActiveText: true)
             if NSApp.keyWindow === self {
                 resignKey()
             }

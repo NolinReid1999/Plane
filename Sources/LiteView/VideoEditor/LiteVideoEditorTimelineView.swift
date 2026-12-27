@@ -597,6 +597,18 @@ private final class EditorTimelineScrollCatcherView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    deinit {
+        if let monitor {
+            if Thread.isMainThread {
+                NSEvent.removeMonitor(monitor)
+            } else {
+                DispatchQueue.main.async {
+                    NSEvent.removeMonitor(monitor)
+                }
+            }
+        }
+    }
+
     func cleanup() {
         if let monitor {
             NSEvent.removeMonitor(monitor)
@@ -896,6 +908,9 @@ private struct EditorClipStripView: View {
         .onHover { hovering in
             if hovering { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
         }
+        .onDisappear {
+            NSCursor.arrow.set()
+        }
     }
 
     private func bodyGesture(_ placement: TimelineSequence.Placement) -> some Gesture {
@@ -979,7 +994,6 @@ private struct EditorZoomTimelineTrack: View {
     @State private var dragSegmentId: UUID?
     @State private var dragInitialStart: TimeInterval = 0
     @State private var dragInitialEnd: TimeInterval = 0
-    @State private var dragGrabOffset: TimeInterval = 0
     @State private var dragPreview: ZoomSegment?
     @State private var lastUpdateTime: TimeInterval = 0
 
@@ -1079,6 +1093,9 @@ private struct EditorZoomTimelineTrack: View {
                 NSCursor.arrow.set()
             }
         }
+        .onDisappear {
+            NSCursor.arrow.set()
+        }
         .contextMenu {
             Button {
                 _ = state.addZoom(at: CMTimeGetSeconds(state.currentTime))
@@ -1154,27 +1171,30 @@ private struct EditorZoomTimelineTrack: View {
                         dragMode = .endEdge
                     } else {
                         dragMode = .position
-                        dragGrabOffset = seqTime(atX: value.startLocation.x) - seg.startTime
                     }
                     state.selectZoom(id: seg.id)
                     state.beginZoomEdit(id: seg.id)
                 }
-                guard let id = dragSegmentId, let seg = state.zoomSegments.first(where: { $0.id == id }) else { return }
-                let anchor = seqTime(atX: value.location.x)
+                guard let id = dragSegmentId,
+                      timelineWidth > 0,
+                      let seg = state.zoomSegments.first(where: { $0.id == id }) else { return }
+                let deltaTime = TimeInterval(value.translation.width / timelineWidth) * videoDuration
+                let initialDuration = dragInitialEnd - dragInitialStart
                 var preview = seg
                 switch dragMode {
                 case .none: return
                 case .position:
-                    preview.startTime = anchor - dragGrabOffset
-                    preview.duration = dragInitialEnd - dragInitialStart
+                    preview.startTime = max(0, min(dragInitialStart + deltaTime, max(0, videoDuration - initialDuration)))
+                    preview.duration = initialDuration
                 case .startEdge:
                     let maxStart = max(0, dragInitialEnd - ZoomSegment.minDuration)
-                    let clampedStart = max(0, min(anchor, maxStart))
+                    let clampedStart = max(0, min(dragInitialStart + deltaTime, maxStart))
                     preview.startTime = clampedStart
                     preview.duration = max(ZoomSegment.minDuration, dragInitialEnd - clampedStart)
                 case .endEdge:
+                    let newEnd = max(dragInitialStart + ZoomSegment.minDuration, min(videoDuration, dragInitialEnd + deltaTime))
                     preview.startTime = dragInitialStart
-                    preview.duration = max(ZoomSegment.minDuration, anchor - dragInitialStart)
+                    preview.duration = max(ZoomSegment.minDuration, newEnd - dragInitialStart)
                 }
                 if let resolved = state.resolvedZoomSegment(id: id, startTime: preview.startTime, duration: preview.duration) {
                     dragPreview = resolved
@@ -1230,7 +1250,6 @@ private struct EditorSpeedTimelineTrack: View {
     @State private var dragSegmentId: UUID?
     @State private var dragInitialStart: TimeInterval = 0
     @State private var dragInitialEnd: TimeInterval = 0
-    @State private var dragGrabOffset: TimeInterval = 0
     @State private var dragPreview: SpeedSegment?
     @State private var lastUpdateTime: TimeInterval = 0
 
@@ -1327,6 +1346,9 @@ private struct EditorSpeedTimelineTrack: View {
                 NSCursor.arrow.set()
             }
         }
+        .onDisappear {
+            NSCursor.arrow.set()
+        }
         .contextMenu {
             Button {
                 _ = state.addSpeed(at: CMTimeGetSeconds(state.currentTime), rate: 2.0)
@@ -1408,27 +1430,30 @@ private struct EditorSpeedTimelineTrack: View {
                         dragMode = .endEdge
                     } else {
                         dragMode = .position
-                        dragGrabOffset = seqTime(atX: value.startLocation.x) - seg.startTime
                     }
                     state.selectSpeed(id: seg.id)
                     state.beginSpeedEdit(id: seg.id)
                 }
-                guard let id = dragSegmentId, let seg = state.speedSegments.first(where: { $0.id == id }) else { return }
-                let anchor = seqTime(atX: value.location.x)
+                guard let id = dragSegmentId,
+                      timelineWidth > 0,
+                      let seg = state.speedSegments.first(where: { $0.id == id }) else { return }
+                let deltaTime = TimeInterval(value.translation.width / timelineWidth) * videoDuration
+                let initialDuration = dragInitialEnd - dragInitialStart
                 var preview = seg
                 switch dragMode {
                 case .none: return
                 case .position:
-                    preview.startTime = anchor - dragGrabOffset
-                    preview.duration = dragInitialEnd - dragInitialStart
+                    preview.startTime = max(0, min(dragInitialStart + deltaTime, max(0, videoDuration - initialDuration)))
+                    preview.duration = initialDuration
                 case .startEdge:
                     let maxStart = max(0, dragInitialEnd - SpeedSegment.minDuration)
-                    let clampedStart = max(0, min(anchor, maxStart))
+                    let clampedStart = max(0, min(dragInitialStart + deltaTime, maxStart))
                     preview.startTime = clampedStart
                     preview.duration = max(SpeedSegment.minDuration, dragInitialEnd - clampedStart)
                 case .endEdge:
+                    let newEnd = max(dragInitialStart + SpeedSegment.minDuration, min(videoDuration, dragInitialEnd + deltaTime))
                     preview.startTime = dragInitialStart
-                    preview.duration = max(SpeedSegment.minDuration, anchor - dragInitialStart)
+                    preview.duration = max(SpeedSegment.minDuration, newEnd - dragInitialStart)
                 }
                 if let resolved = state.resolvedSpeedSegment(id: id, startTime: preview.startTime, duration: preview.duration) {
                     dragPreview = resolved
@@ -1484,7 +1509,6 @@ private struct EditorTransitionTimelineTrack: View {
     @State private var dragSegmentId: UUID?
     @State private var dragInitialStart: TimeInterval = 0
     @State private var dragInitialEnd: TimeInterval = 0
-    @State private var dragGrabOffset: TimeInterval = 0
     @State private var dragPreview: VideoTransitionSegment?
     @State private var lastUpdateTime: TimeInterval = 0
 
@@ -1582,6 +1606,9 @@ private struct EditorTransitionTimelineTrack: View {
                 NSCursor.arrow.set()
             }
         }
+        .onDisappear {
+            NSCursor.arrow.set()
+        }
         .contextMenu {
             Button {
                 let id = state.addTransition(at: CMTimeGetSeconds(state.currentTime))
@@ -1667,28 +1694,31 @@ private struct EditorTransitionTimelineTrack: View {
                         dragMode = .endEdge
                     } else {
                         dragMode = .position
-                        dragGrabOffset = seqTime(atX: value.startLocation.x) - seg.startTime
                     }
                     state.selectTransition(id: seg.id)
                     state.beginTransitionEdit(id: seg.id)
                 }
-                guard let id = dragSegmentId, let seg = state.transitions.first(where: { $0.id == id }) else { return }
-                let anchor = seqTime(atX: value.location.x)
+                guard let id = dragSegmentId,
+                      timelineWidth > 0,
+                      let seg = state.transitions.first(where: { $0.id == id }) else { return }
+                let deltaTime = TimeInterval(value.translation.width / timelineWidth) * videoDuration
+                let initialDuration = dragInitialEnd - dragInitialStart
                 var preview = seg
                 switch dragMode {
                 case .none: return
                 case .position:
-                    preview.startTime = anchor - dragGrabOffset
-                    preview.duration = dragInitialEnd - dragInitialStart
+                    preview.startTime = max(0, min(dragInitialStart + deltaTime, max(0, videoDuration - initialDuration)))
+                    preview.duration = initialDuration
                 case .startEdge:
                     let maxStart = max(0, dragInitialEnd - VideoTransitionSegment.minDuration)
                     let minStart = max(0, dragInitialEnd - VideoTransitionSegment.maxDuration)
-                    let clampedStart = max(minStart, min(anchor, maxStart))
+                    let clampedStart = max(minStart, min(dragInitialStart + deltaTime, maxStart))
                     preview.startTime = clampedStart
                     preview.duration = max(VideoTransitionSegment.minDuration, min(VideoTransitionSegment.maxDuration, dragInitialEnd - clampedStart))
                 case .endEdge:
+                    let newEnd = max(dragInitialStart + VideoTransitionSegment.minDuration, min(videoDuration, dragInitialEnd + deltaTime))
                     preview.startTime = dragInitialStart
-                    preview.duration = max(VideoTransitionSegment.minDuration, min(VideoTransitionSegment.maxDuration, anchor - dragInitialStart))
+                    preview.duration = max(VideoTransitionSegment.minDuration, min(VideoTransitionSegment.maxDuration, newEnd - dragInitialStart))
                 }
                 if let resolved = state.resolvedTransitionSegment(id: id, startTime: preview.startTime, duration: preview.duration) {
                     dragPreview = resolved

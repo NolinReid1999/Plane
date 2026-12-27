@@ -117,12 +117,20 @@ final class QuickAccessManager: ObservableObject {
                     let valid = files.filter { SupportedImages.isSupported($0) && passesGenericFilter($0) }
                     candidateURLs.append(contentsOf: valid)
                 }
+                let isMonthSubfolderName: (String) -> Bool = { name in
+                    guard name.count == 7 else { return false }
+                    let chars = Array(name)
+                    return chars[4] == "-" && chars[0...3].allSatisfy(\.isNumber) && chars[5...6].allSatisfy(\.isNumber)
+                }
                 if let subdirs = try? fm.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
                     for sub in subdirs {
+                        if isGenericExportDir && !isMonthSubfolderName(sub.lastPathComponent) {
+                            continue
+                        }
                         var isDir: ObjCBool = false
                         if fm.fileExists(atPath: sub.path, isDirectory: &isDir), isDir.boolValue,
                            let subFiles = try? fm.contentsOfDirectory(at: sub, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
-                            candidateURLs.append(contentsOf: subFiles.filter { SupportedImages.isSupported($0) })
+                            candidateURLs.append(contentsOf: subFiles.filter { SupportedImages.isSupported($0) && passesGenericFilter($0) })
                         }
                     }
                 }
@@ -268,8 +276,7 @@ final class QuickAccessManager: ObservableObject {
         }
     }
 
-    @discardableResult
-    func presentCapture(_ record: CaptureRecord) -> UUID {
+    func recordHistoryOnly(_ record: CaptureRecord) {
         CapturePreferences.shared.recordCaptureHistoryURL(record.url)
         let compactThumb = Self.downsampleCGImage(record.thumbnailCGImage ?? record.fullCGImage, maxPixelSize: 180)
         let historyCopy = CaptureRecord(
@@ -290,6 +297,11 @@ final class QuickAccessManager: ObservableObject {
         if recentHistory.count > 10 {
             recentHistory.removeLast(recentHistory.count - 10)
         }
+    }
+
+    @discardableResult
+    func presentCapture(_ record: CaptureRecord) -> UUID {
+        recordHistoryOnly(record)
 
         let prefs = CapturePreferences.shared
         guard prefs.quickAccessEnabled else {
@@ -391,8 +403,11 @@ final class QuickAccessManager: ObservableObject {
 
     func deleteCardAndFile(id: UUID) {
         if let rec = items.first(where: { $0.id == id }) {
-            try? FileManager.default.removeItem(at: rec.url)
-            recentHistory.removeAll { $0.id == id }
+            if FileManager.default.fileExists(atPath: rec.url.path) {
+                var trashed: NSURL?
+                try? FileManager.default.trashItem(at: rec.url, resultingItemURL: &trashed)
+            }
+            recentHistory.removeAll { $0.id == id || $0.url.standardizedFileURL == rec.url.standardizedFileURL }
         }
         dismissCard(id: id)
     }
@@ -418,6 +433,18 @@ final class QuickAccessManager: ObservableObject {
         }
     }
 
+    private func isSameFileOnDisk(_ lhs: URL, _ rhs: URL) -> Bool {
+        let lStd = lhs.resolvingSymlinksInPath().standardizedFileURL
+        let rStd = rhs.resolvingSymlinksInPath().standardizedFileURL
+        if lStd == rStd { return true }
+        if let lID = (try? lhs.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier,
+           let rID = (try? rhs.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier,
+           lID.isEqual(rID) {
+            return true
+        }
+        return false
+    }
+
     func saveToExportDirectory(_ record: CaptureRecord) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = record.url.lastPathComponent
@@ -441,7 +468,7 @@ final class QuickAccessManager: ObservableObject {
             LiquidGlassWindowConfigurator.hideDockIfNoVisibleStandardWindows()
         }
         if response == .OK, let dest = panel.url {
-            if dest.standardizedFileURL == record.url.standardizedFileURL {
+            if isSameFileOnDisk(dest, record.url) {
                 CapturePreferences.shared.recordCaptureHistoryURL(dest)
                 onNotifyToast?("已保存：\(dest.lastPathComponent)")
                 if CapturePreferences.shared.quickAccessOpenInFinderAfterSave {
@@ -449,17 +476,24 @@ final class QuickAccessManager: ObservableObject {
                 }
                 return
             }
+            let fm = FileManager.default
+            let stagingName = ".plane-save-\(UUID().uuidString).\(dest.pathExtension.isEmpty ? "tmp" : dest.pathExtension)"
+            let stagingURL = dest.deletingLastPathComponent().appendingPathComponent(stagingName)
             do {
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: record.url, to: stagingURL)
+                if fm.fileExists(atPath: dest.path) {
+                    _ = try fm.replaceItemAt(dest, withItemAt: stagingURL)
+                } else {
+                    try fm.moveItem(at: stagingURL, to: dest)
                 }
-                try FileManager.default.copyItem(at: record.url, to: dest)
                 CapturePreferences.shared.recordCaptureHistoryURL(dest)
                 onNotifyToast?("已保存：\(dest.lastPathComponent)")
                 if CapturePreferences.shared.quickAccessOpenInFinderAfterSave {
                     NSWorkspace.shared.activateFileViewerSelecting([dest])
                 }
             } catch {
+                try? fm.removeItem(at: stagingURL)
                 onNotifyToast?("保存失败：\(error.localizedDescription)")
             }
         }
@@ -487,10 +521,11 @@ final class QuickAccessManager: ObservableObject {
             cgImage: pinCGImage,
             scaleFactor: scaleFactor,
             fileURL: resolvedURL,
+            hasBackedFile: hasExistingSourceFile,
             preferredRect: preferredRect,
             onCopy: { [weak self] in
                 let p = CapturePreferences.shared
-                let fileExistsOnDisk = FileManager.default.fileExists(atPath: resolvedURL.path)
+                let fileExistsOnDisk = hasExistingSourceFile && FileManager.default.fileExists(atPath: resolvedURL.path)
                 NativeCaptureEngine.copyScreenshotToPasteboard(
                     cgImage: pinCGImage,
                     fileURL: resolvedURL,
@@ -549,7 +584,7 @@ final class QuickAccessManager: ObservableObject {
             onOpen: { [weak self] in
                 guard let self else { return }
                 let colorSpaceName = (cgImage.colorSpace?.name as String?) ?? "Display P3"
-                let effectiveURL = (hasExistingSourceFile || FileManager.default.fileExists(atPath: resolvedURL.path)) ? resolvedURL : nil
+                let effectiveURL = (hasExistingSourceFile && FileManager.default.fileExists(atPath: resolvedURL.path)) ? resolvedURL : nil
                 let record = CaptureRecord(
                     id: id,
                     kind: .screenshot,
@@ -580,12 +615,15 @@ final class QuickAccessManager: ObservableObject {
             },
             onDelete: { [weak self] in
                 guard let self else { return }
-                if hasExistingSourceFile || FileManager.default.fileExists(atPath: resolvedURL.path) {
+                if hasExistingSourceFile && FileManager.default.fileExists(atPath: resolvedURL.path) {
                     var trashed: NSURL?
                     try? FileManager.default.trashItem(at: resolvedURL, resultingItemURL: &trashed)
+                    self.recentHistory.removeAll { $0.id == id || $0.url.standardizedFileURL == resolvedURL.standardizedFileURL }
+                    self.items.removeAll { $0.id == id || $0.url.standardizedFileURL == resolvedURL.standardizedFileURL }
+                } else {
+                    self.recentHistory.removeAll { $0.id == id }
+                    self.items.removeAll { $0.id == id }
                 }
-                self.recentHistory.removeAll { $0.id == id || $0.url.standardizedFileURL == resolvedURL.standardizedFileURL }
-                self.items.removeAll { $0.id == id || $0.url.standardizedFileURL == resolvedURL.standardizedFileURL }
                 self.refreshStackPanel()
                 self.pinWindows[id]?.close()
                 self.onNotifyToast?("已删除钉图")
@@ -1110,28 +1148,26 @@ private struct QuickAccessCardView: View {
             return NSItemProvider(contentsOf: record.url) ?? NSItemProvider()
         }
         .offset(x: swipeOffsetX)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 10)
-                .onChanged { val in
-                    // 启用拖拽分享时让位给系统 .onDrag，避免拖到其他 App 中途误触发滑走关闭
-                    guard prefs.quickAccessTwoFingerSwipeDismiss && !prefs.quickAccessDragDropEnabled else { return }
-                    swipeOffsetX = val.translation.width
-                }
-                .onEnded { val in
-                    guard prefs.quickAccessTwoFingerSwipeDismiss && !prefs.quickAccessDragDropEnabled else { return }
-                    if abs(val.translation.width) > 60 {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            swipeOffsetX = val.translation.width > 0 ? 320 : -320
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                            manager.dismissCard(id: record.id)
-                        }
-                    } else {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
-                            swipeOffsetX = 0
-                        }
+        .background(
+            QuickAccessTwoFingerSwipeBridge(
+                isEnabled: prefs.quickAccessTwoFingerSwipeDismiss,
+                onOffsetChanged: { offset in
+                    swipeOffsetX = offset
+                },
+                onDismiss: { direction in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        swipeOffsetX = direction > 0 ? 320 : -320
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                        manager.dismissCard(id: record.id)
+                    }
+                },
+                onCancel: {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                        swipeOffsetX = 0
                     }
                 }
+            )
         )
         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
@@ -1163,15 +1199,23 @@ private struct QuickAccessCardView: View {
         case .ocr:
             if let cg = record.fullCGImage ?? manager.loadCGImage(from: record.url) {
                 Task {
-                    if let recognized = try? await NativeCaptureEngine.recognizeText(in: cg), !recognized.isEmpty {
-                        let pb = NSPasteboard.general
-                        pb.clearContents()
-                        pb.setString(recognized, forType: .string)
-                        manager.onNotifyToast?("已复制识别文字（\(recognized.count) 字）")
-                    } else {
-                        manager.onNotifyToast?("未识别到文字")
+                    do {
+                        let recognized = try await NativeCaptureEngine.recognizeText(in: cg)
+                        let trimmed = recognized.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(trimmed, forType: .string)
+                            manager.onNotifyToast?("已复制识别文字（\(trimmed.count) 字）")
+                        } else {
+                            manager.onNotifyToast?("未识别到文字")
+                        }
+                    } catch {
+                        manager.onNotifyToast?("OCR 识别失败：\(error.localizedDescription)")
                     }
                 }
+            } else {
+                manager.onNotifyToast?("无法读取原图进行 OCR 识别")
             }
         case .save:
             manager.saveToExportDirectory(record)
@@ -1181,6 +1225,159 @@ private struct QuickAccessCardView: View {
         case .annotate:
             manager.onOpenRecordInAnnotationMode?(record)
             manager.dismissCard(id: record.id)
+        }
+    }
+}
+
+/// 监听双指触控板水平滑动（scrollWheel with hasPreciseScrollingDeltas），与左键 .onDrag 拖拽分享完全解耦无冲突
+private struct QuickAccessTwoFingerSwipeBridge: NSViewRepresentable {
+    let isEnabled: Bool
+    let onOffsetChanged: (CGFloat) -> Void
+    let onDismiss: (CGFloat) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            isEnabled: isEnabled,
+            onOffsetChanged: onOffsetChanged,
+            onDismiss: onDismiss,
+            onCancel: onCancel
+        )
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.attach(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onOffsetChanged = onOffsetChanged
+        context.coordinator.onDismiss = onDismiss
+        context.coordinator.onCancel = onCancel
+        context.coordinator.attach(to: nsView)
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    @MainActor
+    final class Coordinator {
+        var isEnabled: Bool
+        var onOffsetChanged: (CGFloat) -> Void
+        var onDismiss: (CGFloat) -> Void
+        var onCancel: () -> Void
+
+        private weak var hostView: NSView?
+        private var scrollMonitor: Any?
+        private var isTrackingHorizontal = false
+        private var accumulatedX: CGFloat = 0
+        private var didTriggerDismiss = false
+
+        init(
+            isEnabled: Bool,
+            onOffsetChanged: @escaping (CGFloat) -> Void,
+            onDismiss: @escaping (CGFloat) -> Void,
+            onCancel: @escaping () -> Void
+        ) {
+            self.isEnabled = isEnabled
+            self.onOffsetChanged = onOffsetChanged
+            self.onDismiss = onDismiss
+            self.onCancel = onCancel
+        }
+
+        deinit {
+            if let m = scrollMonitor {
+                NSEvent.removeMonitor(m)
+            }
+        }
+
+        func attach(to view: NSView) {
+            hostView = view
+            guard scrollMonitor == nil else { return }
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self else { return event }
+                return MainActor.assumeIsolated {
+                    self.handleScroll(event)
+                }
+            }
+        }
+
+        func detach() {
+            if let m = scrollMonitor {
+                NSEvent.removeMonitor(m)
+                scrollMonitor = nil
+            }
+            hostView = nil
+        }
+
+        private func handleScroll(_ event: NSEvent) -> NSEvent? {
+            guard isEnabled,
+                  let view = hostView,
+                  let win = view.window,
+                  event.window === win,
+                  event.hasPreciseScrollingDeltas else {
+                return event
+            }
+
+            let localPt = view.convert(event.locationInWindow, from: nil)
+            if !isTrackingHorizontal && !view.bounds.contains(localPt) {
+                return event
+            }
+
+            // 忽略惯性阶段，防止已弹回或已关闭后再次抖动
+            if !event.momentumPhase.isEmpty {
+                return isTrackingHorizontal ? nil : event
+            }
+
+            let dx = event.scrollingDeltaX
+            let dy = event.scrollingDeltaY
+
+            if event.phase == .began {
+                didTriggerDismiss = false
+                accumulatedX = 0
+                isTrackingHorizontal = abs(dx) > abs(dy) && abs(dx) > 0.5
+                if isTrackingHorizontal {
+                    accumulatedX += dx
+                    onOffsetChanged(accumulatedX)
+                    return nil
+                }
+                return event
+            }
+
+            if event.phase == .changed || event.phase == .mayBegin {
+                if !isTrackingHorizontal && abs(dx) > abs(dy) * 1.15 && abs(dx) > 1.0 {
+                    isTrackingHorizontal = true
+                    didTriggerDismiss = false
+                    accumulatedX = 0
+                }
+                if isTrackingHorizontal && !didTriggerDismiss {
+                    accumulatedX += dx
+                    onOffsetChanged(accumulatedX)
+                    return nil
+                }
+                return event
+            }
+
+            if event.phase == .ended || event.phase == .cancelled {
+                guard isTrackingHorizontal else { return event }
+                let finalOffset = accumulatedX
+                isTrackingHorizontal = false
+                accumulatedX = 0
+                if !didTriggerDismiss {
+                    if abs(finalOffset) > 60 {
+                        didTriggerDismiss = true
+                        onDismiss(finalOffset > 0 ? 1 : -1)
+                    } else {
+                        onCancel()
+                    }
+                }
+                return nil
+            }
+
+            return event
         }
     }
 }
@@ -1434,6 +1631,8 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
 
     private let cgImage: CGImage
     private let fileURLRef: URL
+    private let hasBackedFile: Bool
+    private let isExtremeAspect: Bool
     private let baseLogicalSize: CGSize
     private let imageAspect: CGFloat
     private let onCopyCallback: () -> Void
@@ -1466,6 +1665,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         cgImage: CGImage,
         scaleFactor: CGFloat,
         fileURL: URL,
+        hasBackedFile: Bool = true,
         preferredRect: CGRect? = nil,
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
@@ -1475,25 +1675,48 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     ) {
         self.cgImage = cgImage
         self.fileURLRef = fileURL
+        self.hasBackedFile = hasBackedFile
         let scale = max(scaleFactor, 1.0)
         let logical = CGSize(width: CGFloat(cgImage.width) / scale, height: CGFloat(cgImage.height) / scale)
-        let aspect = max(0.15, logical.width / max(1, logical.height))
-        let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let rawAspect = logical.width / max(1, logical.height)
+        let extremeAspect = rawAspect < 0.15 || rawAspect > 6.5
+        self.isExtremeAspect = extremeAspect
+        let aspect = max(0.02, rawAspect)
+        let targetScreen: NSScreen? = {
+            if let preferredRect, preferredRect.width >= 40, preferredRect.height >= 40 {
+                return CaptureGeometry.screenContaining(appKitRect: preferredRect)
+            }
+            return NSScreen.main ?? NSScreen.screens.first
+        }()
+        let vf = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let fit = min(1.0, min((vf.width * 0.72) / max(1, logical.width), (vf.height * 0.72) / max(1, logical.height)))
         var initW = logical.width * fit
         var initH = logical.height * fit
-        // 严格保持原图纵横比满足最小尺寸，避免初次缩放到 100%~80% 时宽高比突跳
+        var clampedToViewport = false
+        // 严格保持原图纵横比满足最小尺寸，但对超长滚动截图设置安全上限并用 .fit 展示避免静默裁切
         if initW < 140 {
             initW = 140
-            initH = initW / aspect
+            let naturalH = initW / aspect
+            if naturalH > vf.height * 0.85 {
+                initH = vf.height * 0.85
+                clampedToViewport = true
+            } else {
+                initH = naturalH
+            }
         }
         if initH < 90 {
             initH = 90
-            initW = initH * aspect
+            let naturalW = initH * aspect
+            if naturalW > vf.width * 0.85 {
+                initW = vf.width * 0.85
+                clampedToViewport = true
+            } else {
+                initW = naturalW
+            }
         }
         let initialSize = CGSize(width: initW.rounded(), height: initH.rounded())
         self.baseLogicalSize = initialSize
-        self.imageAspect = aspect
+        self.imageAspect = clampedToViewport ? max(0.05, initialSize.width / max(1, initialSize.height)) : aspect
         self.onCopyCallback = onCopy
         self.onSaveCallback = onSave
         self.onOpenCallback = onOpen
@@ -1502,7 +1725,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
 
         let origin: NSPoint
         if let preferredRect, preferredRect.width >= 40, preferredRect.height >= 40 {
-            let screenVF = NSScreen.screens.first(where: { $0.frame.intersects(preferredRect) })?.visibleFrame ?? vf
+            let screenVF = (CaptureGeometry.screenContaining(appKitRect: preferredRect)?.visibleFrame) ?? vf
             let x = max(screenVF.minX, min(screenVF.maxX - initialSize.width, preferredRect.midX - initialSize.width * 0.5)).rounded()
             let y = max(screenVF.minY, min(screenVF.maxY - initialSize.height, preferredRect.midY - initialSize.height * 0.5)).rounded()
             origin = NSPoint(x: x, y: y)
@@ -1548,6 +1771,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
 
         let rootView = PinnedScreenshotContentView(
             nsImage: nsImage,
+            isExtremeAspect: extremeAspect || clampedToViewport,
             state: pinState,
             onZoomDelta: { [weak self] delta in
                 self?.adjustZoom(by: delta)
@@ -1627,20 +1851,30 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
 
     // MARK: - NSWindowDelegate (Native Exterior Edge Resizing)
 
+    private var maxWindowDimensions: CGSize {
+        let scrFrame = (screen ?? CaptureGeometry.screenContaining(appKitRect: frame) ?? NSScreen.main ?? NSScreen.screens.first)?.frame
+            ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        return CGSize(
+            width: max(scrFrame.width * 2.0, 4000),
+            height: max(scrFrame.height * 2.0, 4000)
+        )
+    }
+
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        let clampedW = max(minWindowSize.width, frameSize.width)
-        let clampedH = max(minWindowSize.height, frameSize.height)
+        let maxDims = maxWindowDimensions
+        let clampedW = min(maxDims.width, max(minWindowSize.width, frameSize.width))
+        let clampedH = min(maxDims.height, max(minWindowSize.height, frameSize.height))
         let prefs = CapturePreferences.shared
         let optionHeld = NSEvent.modifierFlags.contains(.option)
         if prefs.quickAccessPinZoomMode == .windowFollowsImage && !optionHeld {
             let dw = abs(clampedW - frame.width)
             let dh = abs(clampedH - frame.height)
             if dw >= dh {
-                let h = max(minWindowSize.height, clampedW / imageAspect)
-                return NSSize(width: h * imageAspect, height: h)
+                let h = min(maxDims.height, max(minWindowSize.height, clampedW / imageAspect))
+                return NSSize(width: min(maxDims.width, h * imageAspect), height: h)
             } else {
-                let w = max(minWindowSize.width, clampedH * imageAspect)
-                return NSSize(width: w, height: w / imageAspect)
+                let w = min(maxDims.width, max(minWindowSize.width, clampedH * imageAspect))
+                return NSSize(width: w, height: min(maxDims.height, w / imageAspect))
             }
         }
         return NSSize(width: clampedW, height: clampedH)
@@ -1870,8 +2104,12 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self, event.keyCode == 53 else { return false }
-                let otherStandardWindowIsKey = NSApp.keyWindow != nil && NSApp.keyWindow !== self && !(NSApp.keyWindow is NSPanel)
-                if self.isKeyWindow || (!otherStandardWindowIsKey && self.frame.contains(NSEvent.mouseLocation)) {
+                // 任何其他窗口或 NSPanel（截图蒙层/录屏工具栏/取色器/标尺/颜色面板等）作为 keyWindow 时绝不截胡 ESC
+                if self.isKeyWindow {
+                    self.close()
+                    return true
+                }
+                if NSApp.keyWindow == nil && self.frame.contains(NSEvent.mouseLocation) {
                     self.close()
                     return true
                 }
@@ -1948,6 +2186,9 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
     ) -> NSRect {
         let minW = minWindowSize.width
         let minH = minWindowSize.height
+        let maxDims = maxWindowDimensions
+        let maxW = maxDims.width
+        let maxH = maxDims.height
         let optionHeld = NSEvent.modifierFlags.contains(.option)
         let lockAspect = (CapturePreferences.shared.quickAccessPinZoomMode == .windowFollowsImage) && !optionHeld
 
@@ -1958,29 +2199,30 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
 
         switch zone {
         case .left, .topLeft, .bottomLeft:
-            newMinX = min(start.maxX - minW, start.minX + dx)
+            newMinX = max(start.maxX - maxW, min(start.maxX - minW, start.minX + dx))
         case .right, .topRight, .bottomRight:
-            newMaxX = max(start.minX + minW, start.maxX + dx)
+            newMaxX = min(start.minX + maxW, max(start.minX + minW, start.maxX + dx))
         default:
             break
         }
 
         switch zone {
         case .bottom, .bottomLeft, .bottomRight:
-            newMinY = min(start.maxY - minH, start.minY + dy)
+            newMinY = max(start.maxY - maxH, min(start.maxY - minH, start.minY + dy))
         case .top, .topLeft, .topRight:
-            newMaxY = max(start.minY + minH, start.maxY + dy)
+            newMaxY = min(start.minY + maxH, max(start.minY + minH, start.maxY + dy))
         default:
             break
         }
 
-        var targetW = max(minW, newMaxX - newMinX)
-        var targetH = max(minH, newMaxY - newMinY)
+        var targetW = min(maxW, max(minW, newMaxX - newMinX))
+        var targetH = min(maxH, max(minH, newMaxY - newMinY))
 
         if lockAspect {
             let aspect = imageAspect
             let minScaleFromStart = max(minW / max(1, start.width), minH / max(1, start.height))
-            let maxScaleFromStart = max(5.0 * baseLogicalSize.width / max(1, start.width), minScaleFromStart)
+            let maxScaleByDims = min(maxW / max(1, start.width), maxH / max(1, start.height))
+            let maxScaleFromStart = max(minScaleFromStart, min(maxScaleByDims, 5.0 * baseLogicalSize.width / max(1, start.width)))
 
             // 四角拖拽采用连续对角线向量投影，彻底消除传统 |dx| vs |dy| 分支切换在 100%~80% 产生的跳变！
             let rawW = max(1, newMaxX - newMinX)
@@ -2143,7 +2385,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
         opacityItem.target = self
         menu.addItem(opacityItem)
 
-        if FileManager.default.fileExists(atPath: fileURLRef.path) {
+        if hasBackedFile && FileManager.default.fileExists(atPath: fileURLRef.path) {
             menu.addItem(.separator())
             let finderItem = NSMenuItem(title: "在访达中显示", action: #selector(contextRevealInFinder), keyEquivalent: "")
             finderItem.target = self
@@ -2176,6 +2418,7 @@ final class PinnedScreenshotWindow: NSPanel, NSWindowDelegate {
 
 private struct PinnedScreenshotContentView: View {
     let nsImage: NSImage
+    let isExtremeAspect: Bool
     @ObservedObject var state: PinnedWindowState
     let onZoomDelta: (CGFloat) -> Void
     let onResetSize: () -> Void
@@ -2192,16 +2435,17 @@ private struct PinnedScreenshotContentView: View {
         let enabledActions = prefs.orderedEnabledPinnedWindowActions
         let isFixedViewport = prefs.quickAccessPinZoomMode == .fixedViewport
         let scale = isFixedViewport ? state.zoomFactor : 1.0
+        let useFitMode = isFixedViewport || state.isFreeResized || isExtremeAspect
 
         ZStack(alignment: .topTrailing) {
-            if isFixedViewport || state.isFreeResized {
+            if useFitMode {
                 Color.black.opacity(0.86)
             }
 
             Image(nsImage: nsImage)
                 .resizable()
                 .interpolation(.high)
-                .aspectRatio(contentMode: (isFixedViewport || state.isFreeResized) ? .fit : .fill)
+                .aspectRatio(contentMode: useFitMode ? .fit : .fill)
                 .scaleEffect(scale)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()

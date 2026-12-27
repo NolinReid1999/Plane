@@ -5,12 +5,6 @@ import SwiftUI
 struct AdvancedEditPanelView: View {
     @ObservedObject var vm: AppViewModel
 
-    /// 调整栏各模块折叠状态（光效与颜色默认展开；黑白与高级模块默认折叠或按启用状态展开）
-    @State private var expandedSections: Set<AdjustmentSectionKind> = [.light, .color]
-    @State private var isLightOptionsExpanded: Bool = true
-    @State private var isColorOptionsExpanded: Bool = false
-    @State private var isBWOptionsExpanded: Bool = true
-
     @State private var angleInput: String = "0.0"
     @FocusState private var isAngleFieldFocused: Bool
     @State private var expandedStepStyle: StepNumberStyle? = nil
@@ -57,14 +51,6 @@ struct AdvancedEditPanelView: View {
             }
             .onChange(of: vm.selectedAnnotationID) { _, _ in
                 isStepSeedFocused = false
-            }
-            .onChange(of: vm.editState.adjustments.bwEnabled) { _, enabled in
-                if enabled {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        expandedSections.insert(.blackAndWhite)
-                        isBWOptionsExpanded = true
-                    }
-                }
             }
     }
 
@@ -331,7 +317,12 @@ struct AdvancedEditPanelView: View {
             let curStyle = vm.selectedAnnotation?.watermarkAttributes?.style ?? vm.watermarkStyle
             let curText = vm.selectedAnnotation?.watermarkAttributes?.text ?? vm.watermarkText
             let curSize = vm.selectedAnnotation?.watermarkAttributes?.sizeRatio ?? vm.watermarkSizeRatio
-            let curRot = vm.selectedAnnotation?.watermarkAttributes?.rotationDegrees ?? vm.watermarkRotationDegrees
+            let curRot: Double = {
+                if let sel = vm.selectedAnnotation, let wm = sel.watermarkAttributes {
+                    return wm.style == .single ? (sel.rotationDegrees + wm.rotationDegrees) : wm.rotationDegrees
+                }
+                return vm.watermarkRotationDegrees
+            }()
             let curOpacity = vm.selectedAnnotation?.opacity ?? vm.watermarkOpacity
             let curDensity = vm.selectedAnnotation?.watermarkAttributes?.density ?? vm.watermarkDensity
 
@@ -397,7 +388,7 @@ struct AdvancedEditPanelView: View {
                     markupSettingRow("旋转") {
                         Slider(
                             value: Binding(
-                                get: { curRot },
+                                get: { min(max(curRot, -90.0), 90.0) },
                                 set: { vm.setWatermarkRotationDegrees($0, recordUndo: false) }
                             ),
                             in: -90.0...90.0,
@@ -780,7 +771,8 @@ struct AdvancedEditPanelView: View {
                     let displayStyle = expandedStepStyle ?? lastExpandedStepStyle
                     let generatedNumbers: [Int] = {
                         let trimmed = stepNumberSeedInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let seed = Int(trimmed), seed >= 0 {
+                        if let rawSeed = Int(trimmed), rawSeed >= 0 {
+                            let seed = min(rawSeed, 9999)
                             let start = max(0, seed - 6)
                             return Array(start...(start + 11))
                         }
@@ -1430,6 +1422,8 @@ struct AdvancedEditPanelView: View {
                         .buttonStyle(.plain)
 
                         Button {
+                            commitAngleInput()
+                            isAngleFieldFocused = false
                             vm.applyDraftCrop()
                         } label: {
                             Text("应用裁剪")
@@ -1959,7 +1953,7 @@ struct AdvancedEditPanelView: View {
             }
 
             // 5. 最下方操作栏：重置图片规格 + 应用规格
-            let canApplySpec = !spec.isDefault || !vm.editState.isClean
+            let canApplySpec = !spec.isDefault || !vm.editState.isClean || focusedSizeField != nil
             HStack(spacing: 8) {
                 Button {
                     vm.resetOutputSpec()
@@ -1978,6 +1972,20 @@ struct AdvancedEditPanelView: View {
                 .opacity(spec.isDefault ? 0.5 : 1.0)
 
                 Button {
+                    if spec.resizeMode == .custom {
+                        if focusedSizeField == .height {
+                            commitCustomHeight(baseW: baseW, baseH: baseH)
+                            if !vm.editState.outputSpec.lockAspectRatio {
+                                commitCustomWidth(baseW: baseW, baseH: baseH)
+                            }
+                        } else {
+                            commitCustomWidth(baseW: baseW, baseH: baseH)
+                            if !vm.editState.outputSpec.lockAspectRatio {
+                                commitCustomHeight(baseW: baseW, baseH: baseH)
+                            }
+                        }
+                        focusedSizeField = nil
+                    }
                     vm.applyOutputSpecInPlace()
                 } label: {
                     Label("应用规格", systemImage: "checkmark.circle.fill")
@@ -2346,6 +2354,14 @@ struct PictureAdjustmentsEditorView<Host: PictureAdjustmentHost & ObservableObje
                     photosBarRow("强度", keyPath: \.vignetteIntensity, enableKeyPath: \.vignetteEnabled, range: -1.0...1.0, defaultValue: 0.0, isBipolar: true)
                     photosBarRow("半径", keyPath: \.vignetteRadius, enableKeyPath: \.vignetteEnabled, range: 0.0...1.0, defaultValue: 0.50, isBipolar: false)
                     photosBarRow("柔和度", keyPath: \.vignetteSoftness, enableKeyPath: \.vignetteEnabled, range: 0.0...1.0, defaultValue: 0.0, isBipolar: false)
+                }
+            }
+        }
+        .onChange(of: host.hostAdjustments.bwEnabled) { _, enabled in
+            if enabled {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    expandedSections.insert(.blackAndWhite)
+                    isBWOptionsExpanded = true
                 }
             }
         }
@@ -3400,11 +3416,17 @@ private struct InteractiveCurvesGraphView: View {
                                                            (1 - CGFloat(points[j].y)) * height - tap.location.y)
                                             return di < dj
                                         }) {
-                                            onEditingChanged(true)
-                                            var updated = points
-                                            updated.remove(at: closestIdx)
-                                            points = updated
-                                            onEditingChanged(false)
+                                            let dist = hypot(
+                                                CGFloat(points[closestIdx].x) * width - tap.location.x,
+                                                (1 - CGFloat(points[closestIdx].y)) * height - tap.location.y
+                                            )
+                                            if dist <= 18.0 {
+                                                onEditingChanged(true)
+                                                var updated = points
+                                                updated.remove(at: closestIdx)
+                                                points = updated
+                                                onEditingChanged(false)
+                                            }
                                         }
                                     }
                                 case .second(let tap):
@@ -3691,7 +3713,20 @@ struct RichSyncTextEditor: NSViewRepresentable {
             color: NSColor.labelColor,
             shadow: nil
         )
-        tv.textStorage?.setAttributedString(attr)
+        if let storage = tv.textStorage {
+            if storage.string == text {
+                if !storage.isEqual(to: attr) {
+                    storage.beginEditing()
+                    let fullRange = NSRange(location: 0, length: storage.length)
+                    attr.enumerateAttributes(in: fullRange, options: []) { attrs, range, _ in
+                        storage.setAttributes(attrs, range: range)
+                    }
+                    storage.endEditing()
+                }
+            } else {
+                storage.setAttributedString(attr)
+            }
+        }
 
         let utf16Len = (text as NSString).length
         let candidate = preserveSelection ? (selectionRange.location <= utf16Len ? selectionRange : fallbackSel) : NSRange(location: utf16Len, length: 0)

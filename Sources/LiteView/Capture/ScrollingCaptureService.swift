@@ -59,8 +59,62 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
         }
     }
 
+    private final class SessionGenerationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var generation: UInt64 = 0
+        private var isActive = false
+        private var activeStreamID: ObjectIdentifier?
+
+        @discardableResult
+        func beginSession() -> UInt64 {
+            lock.withLock {
+                generation &+= 1
+                isActive = true
+                activeStreamID = nil
+                return generation
+            }
+        }
+
+        func bindStream(_ stream: SCStream, for expectedGeneration: UInt64) -> Bool {
+            lock.withLock {
+                guard isActive, generation == expectedGeneration else { return false }
+                activeStreamID = ObjectIdentifier(stream)
+                return true
+            }
+        }
+
+        func clearStream() {
+            lock.withLock {
+                activeStreamID = nil
+            }
+        }
+
+        func invalidate() {
+            lock.withLock {
+                generation &+= 1
+                isActive = false
+                activeStreamID = nil
+            }
+        }
+
+        func activeGeneration(for stream: SCStream) -> UInt64? {
+            lock.withLock {
+                guard isActive, activeStreamID == ObjectIdentifier(stream) else { return nil }
+                return generation
+            }
+        }
+
+        func isCurrent(_ gen: UInt64) -> Bool {
+            lock.withLock {
+                isActive && generation == gen
+            }
+        }
+    }
+
     private nonisolated let stitchEngine = BidirectionalScrollStitchEngine()
     private nonisolated let ciContextBox = LazyCIContextBox()
+    private nonisolated let generationBox = SessionGenerationBox()
+    private var currentSessionGeneration: UInt64 = 0
 
     private var borderPanel: NSPanel?
     private var hudPanel: NSPanel?
@@ -119,16 +173,20 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
         self.stitchedHeight = Int((alignedAppKit.height * scale).rounded())
         self.statusText = "请在选区内向上或向下滚动页面…"
 
+        let sessionGen = generationBox.beginSession()
+        self.currentSessionGeneration = sessionGen
+
         stitchEngine.reset()
         showBorderAndHUD(appKitRect: alignedAppKit, on: screen)
         installKeyMonitors()
 
         Task { @MainActor [weak self] in
-            guard let self, self.isCapturing else { return }
+            guard let self, self.isCapturing, self.currentSessionGeneration == sessionGen else { return }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                guard self.isCapturing, self.currentSessionGeneration == sessionGen else { return }
                 guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
-                    self.startExclusiveFallbackPolling()
+                    self.startExclusiveFallbackPolling(sessionGeneration: sessionGen)
                     return
                 }
                 let prefs = CapturePreferences.shared
@@ -159,32 +217,41 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
 
                 let newStream = SCStream(filter: filter, configuration: config, delegate: self)
                 try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
+                guard self.generationBox.bindStream(newStream, for: sessionGen) else { return }
                 self.stream = newStream
                 try await newStream.startCapture()
 
                 self.watchdogTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 700_000_000)
-                    guard let self, self.isCapturing, !Task.isCancelled else { return }
+                    guard let self, self.isCapturing, self.currentSessionGeneration == sessionGen, !Task.isCancelled else { return }
                     if !self.receivedAnyStreamFrame {
                         self.stopStreamOnly()
-                        self.startExclusiveFallbackPolling()
+                        self.startExclusiveFallbackPolling(sessionGeneration: sessionGen)
                     }
                 }
             } catch {
-                self.startExclusiveFallbackPolling()
+                guard self.isCapturing, self.currentSessionGeneration == sessionGen else { return }
+                if Self.isPermissionDeniedError(error) {
+                    let errCb = self.onError
+                    self.stopSession(silent: true)
+                    errCb?(error)
+                } else {
+                    self.startExclusiveFallbackPolling(sessionGeneration: sessionGen)
+                }
             }
         }
     }
 
     func finishAndSave() {
         let cb = onComplete
+        let cancelCb = onCancel
         let scale = activeScaleFactor
         let finalImage = stitchEngine.buildFinalStitchedCGImage(fallbackColorSpace: activeColorSpace)
         stopSession(silent: true)
         if let finalImage {
             cb?(finalImage, scale)
         } else {
-            onCancel?()
+            cancelCb?()
         }
     }
 
@@ -195,6 +262,7 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
     }
 
     private func stopStreamOnly() {
+        generationBox.clearStream()
         let currentStream = stream
         stream = nil
         if let currentStream {
@@ -205,6 +273,7 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
     }
 
     private func stopSession(silent: Bool) {
+        generationBox.invalidate()
         isCapturing = false
         watchdogTask?.cancel()
         watchdogTask = nil
@@ -233,18 +302,52 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
         LiteViewMemoryReclaimer.scheduleDeepReclaim()
     }
 
-    private func startExclusiveFallbackPolling() {
+    private static func isPermissionDeniedError(_ error: Error) -> Bool {
+        let nsErr = error as NSError
+        if nsErr.code == -3801 || nsErr.code == SCStreamError.userDeclined.rawValue {
+            return true
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            return true
+        }
+        return false
+    }
+
+    private func startExclusiveFallbackPolling(sessionGeneration: UInt64) {
         fallbackPollingTask?.cancel()
         let rect = activeAppKitRect
         fallbackPollingTask = Task { @MainActor [weak self] in
+            var consecutiveFailures = 0
             while !Task.isCancelled {
-                guard let self, self.isCapturing else { break }
-                if let shot = try? await NativeCaptureEngine.shared.captureAreaLive(
-                    appKitRect: rect,
-                    showsCursor: false
-                ) {
+                guard let self, self.isCapturing, self.currentSessionGeneration == sessionGeneration else { break }
+                if !CGPreflightScreenCaptureAccess() {
+                    let err = NSError(
+                        domain: "com.apple.ScreenCaptureKit.SCStreamErrorDomain",
+                        code: -3801,
+                        userInfo: [NSLocalizedDescriptionKey: "未获得屏幕录制权限"]
+                    )
+                    let errCb = self.onError
+                    self.stopSession(silent: true)
+                    errCb?(err)
+                    break
+                }
+                do {
+                    let shot = try await NativeCaptureEngine.shared.captureAreaLive(
+                        appKitRect: rect,
+                        showsCursor: false
+                    )
+                    guard self.isCapturing, self.currentSessionGeneration == sessionGeneration else { break }
+                    consecutiveFailures = 0
                     self.activeScaleFactor = shot.scaleFactor
-                    self.ingestFrame(shot.image)
+                    self.ingestFrame(shot.image, sessionGeneration: sessionGeneration)
+                } catch {
+                    consecutiveFailures += 1
+                    if Self.isPermissionDeniedError(error) || consecutiveFailures >= 4 {
+                        let errCb = self.onError
+                        self.stopSession(silent: true)
+                        errCb?(error)
+                        break
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 90_000_000)
             }
@@ -325,7 +428,8 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
         hudPanel = hud
     }
 
-    private nonisolated func ingestFrame(_ cgImage: CGImage) {
+    private nonisolated func ingestFrame(_ cgImage: CGImage, sessionGeneration: UInt64) {
+        guard generationBox.isCurrent(sessionGeneration) else { return }
         let result = stitchEngine.ingest(cgImage)
         switch result {
         case .ignored:
@@ -338,7 +442,7 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
                 return img
             }
             Task { @MainActor [weak self] in
-                guard let self, self.isCapturing else { return }
+                guard let self, self.isCapturing, self.currentSessionGeneration == sessionGeneration else { return }
                 self.stitchedWidth = w
                 self.stitchedHeight = h
                 self.stitchedFrameCount = frames
@@ -354,7 +458,7 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
             }
         case .maxHeightReached:
             Task { @MainActor [weak self] in
-                guard let self, self.isCapturing else { return }
+                guard let self, self.isCapturing, self.currentSessionGeneration == sessionGeneration else { return }
                 self.isWarningStatus = false
                 self.statusText = "已达最大拼接高度，请点击「完成」"
             }
@@ -364,6 +468,7 @@ final class ScrollingCaptureCoordinator: NSObject, ObservableObject {
 
 extension ScrollingCaptureCoordinator: SCStreamOutput, SCStreamDelegate {
     nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard let sessionGen = generationBox.activeGeneration(for: stream) else { return }
         guard type == .screen, sampleBuffer.isValid else { return }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
            let first = attachments.first,
@@ -373,21 +478,32 @@ extension ScrollingCaptureCoordinator: SCStreamOutput, SCStreamDelegate {
             return
         }
         guard let pb = sampleBuffer.imageBuffer else { return }
+        guard generationBox.isCurrent(sessionGen) else { return }
         Task { @MainActor [weak self] in
-            self?.receivedAnyStreamFrame = true
+            guard let self, self.currentSessionGeneration == sessionGen else { return }
+            self.receivedAnyStreamFrame = true
         }
         let ci = CIImage(cvPixelBuffer: pb)
         let rect = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb))
         let cs = ci.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard generationBox.isCurrent(sessionGen) else { return }
         guard let cg = ciContextBox.createCGImage(ci, from: rect, format: .BGRA8, colorSpace: cs) else { return }
-        ingestFrame(cg)
+        ingestFrame(cg, sessionGeneration: sessionGen)
     }
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        guard let sessionGen = generationBox.activeGeneration(for: stream) else { return }
         Task { @MainActor [weak self] in
-            guard let self, self.isCapturing else { return }
+            guard let self, self.isCapturing, self.currentSessionGeneration == sessionGen else { return }
+            self.generationBox.clearStream()
             self.stream = nil
-            self.startExclusiveFallbackPolling()
+            if Self.isPermissionDeniedError(error) {
+                let errCb = self.onError
+                self.stopSession(silent: true)
+                errCb?(error)
+            } else {
+                self.startExclusiveFallbackPolling(sessionGeneration: sessionGen)
+            }
         }
     }
 }
@@ -413,8 +529,14 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
     private var frameH: Int = 0
 
     /// 顶部/底部静态栏（若存在）与中间滚动主体切片
+    private var stickyTopImage: CGImage?
+    private var stickyTopH: Int = 0
+    private var stickyBottomImage: CGImage?
+    private var stickyBottomH: Int = 0
+    private var hasSplitStickyRegions = false
+
     private var slices: [(image: CGImage, height: Int)] = []
-    private var totalH: Int = 0
+    private var bodyTotalH: Int = 0
     private var frameCount: Int = 0
     private var viewportTopInCanvas: Int = 0
 
@@ -423,12 +545,45 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
     private var lastPreviewTime: TimeInterval = 0
     private let maxHeightPx: Int = 32_000
 
+    private var totalOutputHeightLocked: Int {
+        stickyTopH + bodyTotalH + stickyBottomH
+    }
+
+    /// 将裁剪条带拷贝到严格贴合 strip 尺寸的独立位图，立即释放整帧 Retina 原始backing store
+    private func materializeCroppedStrip(_ cgImage: CGImage, rect: CGRect) -> CGImage? {
+        let bounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+        let clamped = rect.integral.intersection(bounds)
+        let w = Int(clamped.width)
+        let h = Int(clamped.height)
+        guard w > 0, h > 0, let cropped = cgImage.cropping(to: clamped) else { return nil }
+        let cs = cgImage.colorSpace
+            ?? CGColorSpace(name: CGColorSpace.displayP3)
+            ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .none
+        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
+    }
+
     func reset() {
         lock.withLock {
             frameW = 0
             frameH = 0
+            stickyTopImage = nil
+            stickyTopH = 0
+            stickyBottomImage = nil
+            stickyBottomH = 0
+            hasSplitStickyRegions = false
             slices.removeAll()
-            totalH = 0
+            bodyTotalH = 0
             frameCount = 0
             viewportTopInCanvas = 0
             prevLuma = nil
@@ -453,16 +608,21 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
                 frameW = cgImage.width
                 frameH = cgImage.height
                 slices = [(image: cgImage, height: cgImage.height)]
-                totalH = cgImage.height
+                bodyTotalH = cgImage.height
+                stickyTopImage = nil
+                stickyTopH = 0
+                stickyBottomImage = nil
+                stickyBottomH = 0
+                hasSplitStickyRegions = false
                 viewportTopInCanvas = 0
                 frameCount = 1
                 prevLuma = curr
                 lastPreviewTime = now
                 let preview = buildPreviewLocked(maxWidth: 232)
-                return .stitched(width: frameW, height: totalH, frameCount: 1, preview: preview, appendedAtTop: false)
+                return .stitched(width: frameW, height: totalOutputHeightLocked, frameCount: 1, preview: preview, appendedAtTop: false)
             }
 
-            if totalH >= maxHeightPx { return .maxHeightReached }
+            if totalOutputHeightLocked >= maxHeightPx { return .maxHeightReached }
             guard cgImage.width == frameW, cgImage.height == frameH,
                   let prev = prevLuma, prev.cols == curr.cols else {
                 return .ignored
@@ -472,38 +632,73 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
                 return .ignored
             }
 
+            // 首次检测到滚动时，利用 match.top / match.bottom 分离吸顶栏与吸底栏，避免中间切片反复叠印静态栏
+            if !hasSplitStickyRegions, slices.count == 1 {
+                let firstFrame = slices[0].image
+                let candidateTop = (match.top >= 4 && match.top < frameH / 2) ? match.top : 0
+                let candidateBottom = ((frameH - match.bottom) >= 4 && (frameH - match.bottom) < frameH / 2) ? (frameH - match.bottom) : 0
+                let candidateBodyH = frameH - candidateTop - candidateBottom
+                if (candidateTop > 0 || candidateBottom > 0), candidateBodyH >= 48,
+                   let bodyStrip = materializeCroppedStrip(firstFrame, rect: CGRect(x: 0, y: candidateTop, width: frameW, height: candidateBodyH)) {
+                    if candidateTop > 0,
+                       let topImg = materializeCroppedStrip(firstFrame, rect: CGRect(x: 0, y: 0, width: frameW, height: candidateTop)) {
+                        stickyTopImage = topImg
+                        stickyTopH = candidateTop
+                    }
+                    if candidateBottom > 0,
+                       let botImg = materializeCroppedStrip(firstFrame, rect: CGRect(x: 0, y: frameH - candidateBottom, width: frameW, height: candidateBottom)) {
+                        stickyBottomImage = botImg
+                        stickyBottomH = candidateBottom
+                    }
+                    slices = [(image: bodyStrip, height: candidateBodyH)]
+                    bodyTotalH = candidateBodyH
+                    viewportTopInCanvas = 0
+                }
+                hasSplitStickyRegions = true
+            }
+
+            let bodyViewportH = max(1, frameH - stickyTopH - stickyBottomH)
+            let bodyBottomY = frameH - stickyBottomH
             let dy = match.dy
             var didGrow = false
 
             if dy > 0 {
-                // 向下滚动：底部露出新内容，始终从当前帧真实底部裁出新增高度，避免白边导致裁剪错位
+                // 向下滚动：从滚动主体区真实底部（避开吸底静态栏）裁出新增高度并独立物化
                 let newViewportTop = viewportTopInCanvas + dy
-                let overflowBottom = (newViewportTop + frameH) - totalH
+                let overflowBottom = (newViewportTop + bodyViewportH) - bodyTotalH
                 viewportTopInCanvas = newViewportTop
                 if overflowBottom >= 2 {
-                    let appendH = min(overflowBottom, frameH)
-                    let cropY = max(0, frameH - appendH)
+                    let appendH = min(overflowBottom, bodyViewportH)
+                    let cropY = max(stickyTopH, bodyBottomY - appendH)
                     if appendH >= 2,
-                       let strip = cgImage.cropping(to: CGRect(x: 0, y: cropY, width: frameW, height: appendH)) {
+                       let strip = materializeCroppedStrip(cgImage, rect: CGRect(x: 0, y: cropY, width: frameW, height: appendH)) {
                         slices.append((image: strip, height: appendH))
-                        totalH += appendH
+                        bodyTotalH += appendH
                         frameCount += 1
                         didGrow = true
+                        if stickyBottomH > 0,
+                           let updatedBottom = materializeCroppedStrip(cgImage, rect: CGRect(x: 0, y: bodyBottomY, width: frameW, height: stickyBottomH)) {
+                            stickyBottomImage = updatedBottom
+                        }
                     }
                 }
             } else if dy < 0 {
-                // 向上滚动：顶部露出新内容，始终从当前帧真实顶部裁出新增高度插入画布顶部
+                // 向上滚动：从滚动主体区真实顶部（避开吸顶静态栏）裁出新增高度插入画布顶部并独立物化
                 let upStep = -dy
                 let newViewportTop = viewportTopInCanvas - upStep
                 if newViewportTop < 0 {
-                    let prependH = min(-newViewportTop, frameH)
+                    let prependH = min(-newViewportTop, bodyViewportH)
                     if prependH >= 2,
-                       let strip = cgImage.cropping(to: CGRect(x: 0, y: 0, width: frameW, height: prependH)) {
+                       let strip = materializeCroppedStrip(cgImage, rect: CGRect(x: 0, y: stickyTopH, width: frameW, height: prependH)) {
                         slices.insert((image: strip, height: prependH), at: 0)
-                        totalH += prependH
+                        bodyTotalH += prependH
                         viewportTopInCanvas = 0
                         frameCount += 1
                         didGrow = true
+                        if stickyTopH > 0,
+                           let updatedTop = materializeCroppedStrip(cgImage, rect: CGRect(x: 0, y: 0, width: frameW, height: stickyTopH)) {
+                            stickyTopImage = updatedTop
+                        }
                     }
                 } else {
                     viewportTopInCanvas = newViewportTop
@@ -520,15 +715,29 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
             } else {
                 preview = nil
             }
-            return .stitched(width: frameW, height: totalH, frameCount: frameCount, preview: preview, appendedAtTop: dy < 0)
+            return .stitched(width: frameW, height: totalOutputHeightLocked, frameCount: frameCount, preview: preview, appendedAtTop: dy < 0)
         }
+    }
+
+    private func allOutputSlicesLocked() -> [(image: CGImage, height: Int)] {
+        var result: [(image: CGImage, height: Int)] = []
+        if let topImg = stickyTopImage, stickyTopH > 0 {
+            result.append((image: topImg, height: stickyTopH))
+        }
+        result.append(contentsOf: slices)
+        if let botImg = stickyBottomImage, stickyBottomH > 0 {
+            result.append((image: botImg, height: stickyBottomH))
+        }
+        return result
     }
 
     func buildFinalStitchedCGImage(fallbackColorSpace: CGColorSpace?) -> CGImage? {
         lock.withLock {
-            guard frameW > 0, totalH > 0, !slices.isEmpty else { return nil }
-            if slices.count == 1 { return slices[0].image }
-            let cs = slices.first?.image.colorSpace
+            let totalH = totalOutputHeightLocked
+            let allSlices = allOutputSlicesLocked()
+            guard frameW > 0, totalH > 0, !allSlices.isEmpty else { return nil }
+            if allSlices.count == 1 { return allSlices[0].image }
+            let cs = allSlices.first?.image.colorSpace
                 ?? fallbackColorSpace
                 ?? CGColorSpace(name: CGColorSpace.displayP3)
                 ?? CGColorSpace(name: CGColorSpace.sRGB)!
@@ -544,7 +753,7 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
 
             ctx.interpolationQuality = .none
             var yTop = 0
-            for s in slices {
+            for s in allSlices {
                 let cgY = totalH - (yTop + s.height)
                 ctx.draw(s.image, in: CGRect(x: 0, y: cgY, width: frameW, height: s.height))
                 yTop += s.height
@@ -554,7 +763,9 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
     }
 
     private func buildPreviewLocked(maxWidth: Int) -> CGImage? {
-        guard frameW > 0, totalH > 0 else { return nil }
+        let totalH = totalOutputHeightLocked
+        let allSlices = allOutputSlicesLocked()
+        guard frameW > 0, totalH > 0, !allSlices.isEmpty else { return nil }
         let scale = min(1.0, Double(maxWidth) / Double(frameW))
         let outW = max(1, Int((Double(frameW) * scale).rounded()))
         let outH = max(1, min(8000, Int((Double(totalH) * scale).rounded())))
@@ -572,7 +783,7 @@ private final class BidirectionalScrollStitchEngine: @unchecked Sendable {
 
         ctx.interpolationQuality = .medium
         var yTop: Double = 0
-        for s in slices {
+        for s in allSlices {
             let dh = Double(s.height) * sy
             ctx.draw(s.image, in: CGRect(x: 0, y: Double(outH) - (yTop + dh), width: Double(outW), height: max(1, dh)))
             yTop += dh

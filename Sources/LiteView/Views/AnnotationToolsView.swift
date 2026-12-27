@@ -419,6 +419,9 @@ struct AnnotationUndoRedoPill: View {
 struct SwappedZoomAndUndoRedoCluster: View {
     @ObservedObject var vm: AppViewModel
     @State private var isHoveringZoom: Bool = false
+    @State private var isHoveringButton: Bool = false
+    @State private var isHoveringPill: Bool = false
+    @State private var collapseGeneration: Int = 0
 
     private let clusterSpacing: CGFloat = 8
     /// 收起圆按钮(38) + 间距(8) + 撤销前进胶囊(86) = 132pt，展开后左右边缘精准对齐
@@ -428,6 +431,30 @@ struct SwappedZoomAndUndoRedoCluster: View {
 
     private var isZoomExpanded: Bool {
         isHoveringZoom || vm.isUserDraggingZoomSlider
+    }
+
+    private func updateHoverState(button: Bool? = nil, pill: Bool? = nil) {
+        if let button { isHoveringButton = button }
+        if let pill { isHoveringPill = pill }
+        collapseGeneration &+= 1
+        if isHoveringButton || isHoveringPill {
+            if !isHoveringZoom {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                    isHoveringZoom = true
+                }
+            }
+        } else {
+            let gen = collapseGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                guard collapseGeneration == gen,
+                      !isHoveringButton,
+                      !isHoveringPill,
+                      !vm.isUserDraggingZoomSlider else { return }
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                    isHoveringZoom = false
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -447,9 +474,7 @@ struct SwappedZoomAndUndoRedoCluster: View {
                 .allowsHitTesting(!isZoomExpanded)
                 .help("缩放（悬停展开滑块）")
                 .onHover { hovering in
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
-                        isHoveringZoom = hovering
-                    }
+                    updateHoverState(button: hovering)
                 }
 
                 // 右侧撤销/前进胶囊（缩放展开时被平滑盖住）
@@ -462,9 +487,7 @@ struct SwappedZoomAndUndoRedoCluster: View {
             if isZoomExpanded {
                 StandaloneZoomPill(vm: vm, fixedWidth: expandedCoverWidth)
                     .onHover { hovering in
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
-                            isHoveringZoom = hovering
-                        }
+                        updateHoverState(pill: hovering)
                     }
                     .transition(
                         .asymmetric(
@@ -477,6 +500,11 @@ struct SwappedZoomAndUndoRedoCluster: View {
         }
         .frame(width: expandedCoverWidth, height: 38, alignment: .leading)
         .blocksWindowDrag()
+        .onChange(of: vm.isUserDraggingZoomSlider) { _, dragging in
+            if !dragging {
+                updateHoverState()
+            }
+        }
         .animation(.spring(response: 0.24, dampingFraction: 0.84), value: isZoomExpanded)
     }
 }
@@ -1148,11 +1176,7 @@ struct AnnotationAdjustmentBar: View {
         }
         .onChange(of: isAngleFocused) { _, focused in
             if !focused {
-                let cleaned = angleText.replacingOccurrences(of: "°", with: "").trimmingCharacters(in: .whitespaces)
-                if let val = Double(cleaned), abs(val - vm.editState.freeRotationDegrees) > 0.05 {
-                    vm.setFreeRotationDegrees(val, recordUndo: true)
-                }
-                angleText = String(format: "%.1f", vm.editState.freeRotationDegrees)
+                commitAngleInput()
             }
         }
         .onChange(of: vm.activeAnnotationTool) { _, _ in
@@ -1926,10 +1950,20 @@ struct AnnotationAdjustmentBar: View {
 
     // MARK: 旋转与裁剪合并控件（严格按从右向左顺序：向右90°、向左90°、角度输入框、左右翻转、上下翻转、左右失真、上下失真、常用比例、自由比例）
 
+    private func commitAngleInput() {
+        let cleaned = angleText.replacingOccurrences(of: "°", with: "").trimmingCharacters(in: .whitespaces)
+        if let val = Double(cleaned), abs(val - vm.editState.freeRotationDegrees) > 0.05 {
+            vm.setFreeRotationDegrees(val, recordUndo: true)
+        }
+        angleText = String(format: "%.1f", vm.editState.freeRotationDegrees)
+        isAngleFocused = false
+    }
+
     private var cropAndRotateControls: some View {
         HStack(spacing: 6) {
             // 应用裁剪 / 重置按钮（位于最左侧便于执行裁剪）
             Button {
+                commitAngleInput()
                 vm.applyDraftCrop()
             } label: {
                 Text("应用")
@@ -2016,12 +2050,7 @@ struct AnnotationAdjustmentBar: View {
                     .frame(width: 36)
                     .focused($isAngleFocused)
                     .onSubmit {
-                        let cleaned = angleText.replacingOccurrences(of: "°", with: "").trimmingCharacters(in: .whitespaces)
-                        if let val = Double(cleaned) {
-                            vm.setFreeRotationDegrees(val, recordUndo: true)
-                        }
-                        angleText = String(format: "%.1f", vm.editState.freeRotationDegrees)
-                        isAngleFocused = false
+                        commitAngleInput()
                     }
                 Text("°")
                     .font(.system(size: 11, weight: .medium))
@@ -2140,14 +2169,15 @@ struct InlineAnnotationTextEditor: View {
                 in: imageDisplayRect
             )
             let singleLineHeight = ceil(NSLayoutManager().defaultLineHeight(for: resolvedNSFont))
-            let boxW = max(84, min(460, measuredSize.width + 8))
             let boxH = min(360, max(singleLineHeight + 4, measuredSize.height))
-            let containerW = boxW + 59 // 8 left pad + 6 spacing + ~37 buttons + 8 right pad
             let containerH = boxH + 6
-            let unclampedCenterX = (viewX - 8) + containerW * 0.5
             let unclampedCenterY = (viewY - 3) + containerH * 0.5
 
             GeometryReader { geo in
+                let maxBoxW = max(460, geo.size.width - 80)
+                let boxW = max(84, min(maxBoxW, measuredSize.width + 8))
+                let containerW = boxW + 59 // 8 left pad + 6 spacing + ~37 buttons + 8 right pad
+                let unclampedCenterX = (viewX - 8) + containerW * 0.5
                 let minCenterX = containerW * 0.5 + 8
                 let maxCenterX = max(minCenterX, geo.size.width - containerW * 0.5 - 8)
                 let minCenterY = containerH * 0.5 + 8
@@ -2232,8 +2262,9 @@ struct AutoGrowingTextView: NSViewRepresentable {
         tv.isHorizontallyResizable = true
         tv.isVerticallyResizable = true
         tv.textContainerInset = NSSize(width: 2, height: 2)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.textContainer?.widthTracksTextView = false
-        tv.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.insertionPointColor = textColor
         let initTyping: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -2338,7 +2369,20 @@ struct AutoGrowingTextView: NSViewRepresentable {
         if text.isEmpty {
             tv.typingAttributes = nextTyping
         } else if needsRebuild {
-            tv.typingAttributes[.foregroundColor] = textColor
+            var updatedTyping = tv.typingAttributes
+            let curScriptRaw = updatedTyping[AnnotationRenderer.richScriptKey] as? Int ?? TextScriptStyle.normal.rawValue
+            let curScript = TextScriptStyle(rawValue: curScriptRaw) ?? .normal
+            let typingSize = curScript == .normal ? font.pointSize : max(3.0, font.pointSize * 0.68)
+            updatedTyping[.font] = AnnotationRenderer.resolvedFont(
+                familyName: familyName,
+                size: typingSize,
+                isBold: isBold,
+                isItalic: isItalic
+            )
+            updatedTyping[.foregroundColor] = textColor
+            updatedTyping[AnnotationRenderer.richBoldKey] = isBold
+            updatedTyping[AnnotationRenderer.richItalicKey] = isItalic
+            tv.typingAttributes = updatedTyping
         }
         coord.recomputeSize(for: tv)
     }
@@ -2604,6 +2648,14 @@ struct StepNumberBadgePreview: View {
         return size
     }
 
+    private var badgeFont: Font {
+        let trimmed = fontName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "系统默认" || trimmed == ".AppleSystemUIFont" {
+            return .system(size: fontSize, weight: .bold)
+        }
+        return .custom(trimmed, size: fontSize).weight(.bold)
+    }
+
     var body: some View {
         ZStack {
             switch style {
@@ -2624,7 +2676,7 @@ struct StepNumberBadgePreview: View {
                         )
                 }
                 Text(formattedText)
-                    .font(.custom(fontName, size: fontSize).weight(.bold))
+                    .font(badgeFont)
                     .foregroundStyle(badgeColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
@@ -2647,7 +2699,7 @@ struct StepNumberBadgePreview: View {
                         )
                 }
                 Text(formattedText)
-                    .font(.custom(fontName, size: fontSize).weight(.bold))
+                    .font(badgeFont)
                     .foregroundStyle(contrastForeground)
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
@@ -2661,7 +2713,7 @@ struct StepNumberBadgePreview: View {
                             .strokeBorder(badgeColor, lineWidth: max(1.5, size * 0.085))
                     )
                 Text(formattedText)
-                    .font(.custom(fontName, size: fontSize).weight(.bold))
+                    .font(badgeFont)
                     .foregroundStyle(badgeColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
@@ -2669,7 +2721,7 @@ struct StepNumberBadgePreview: View {
 
             case .roman:
                 Text(formattedText)
-                    .font(.custom(fontName, size: fontSize).weight(.bold))
+                    .font(badgeFont)
                     .foregroundStyle(badgeColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)

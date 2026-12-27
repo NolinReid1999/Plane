@@ -398,6 +398,14 @@ struct LiteVideoEditorSidebarPanel: View {
                                 Text("原片音频")
                                     .font(.system(size: 11.5, weight: !isTargetBGM ? .semibold : .medium))
                                     .foregroundStyle(Color.primary)
+                                if !state.hasOriginalAudioTrack {
+                                    Text("无音轨")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                }
                                 Spacer(minLength: 0)
                             }
                             .contentShape(Rectangle())
@@ -555,10 +563,24 @@ struct LiteVideoEditorSidebarPanel: View {
                         )
                         : $state.originalAudioSettings
 
+                    if !isTargetBGM && !state.hasOriginalAudioTrack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Text("该视频不包含原声音轨，可在上方添加背景音乐。")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
                     audioTrackControlsView(
                         settings: activeSettingsBinding,
                         resetLabel: "重置音频调整"
                     )
+                    .disabled(!isTargetBGM && !state.hasOriginalAudioTrack)
+                    .opacity((!isTargetBGM && !state.hasOriginalAudioTrack) ? 0.5 : 1.0)
                 }
             }
         }
@@ -975,10 +997,10 @@ struct LiteVideoEditorSidebarPanel: View {
                                         Text(VideoEditorState.formatPrecisionTime(tr.startTime))
                                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                     }
-                                    let maxStart = max(0.2, CMTimeGetSeconds(state.timelineDuration) - VideoTransitionSegment.minDuration)
+                                    let maxStart = max(0.01, CMTimeGetSeconds(state.timelineDuration) - VideoTransitionSegment.minDuration)
                                     Slider(
                                         value: Binding(
-                                            get: { tr.startTime },
+                                            get: { min(max(0, tr.startTime), maxStart) },
                                             set: { state.updateTransition(id: tr.id, startTime: $0) }
                                         ),
                                         in: 0...maxStart,
@@ -987,6 +1009,7 @@ struct LiteVideoEditorSidebarPanel: View {
                                         }
                                     )
                                     .controlSize(.small)
+                                    .disabled(CMTimeGetSeconds(state.timelineDuration) <= VideoTransitionSegment.minDuration + 0.01)
                                 }
 
                                 VStack(spacing: 4) {
@@ -996,12 +1019,16 @@ struct LiteVideoEditorSidebarPanel: View {
                                         Text(String(format: "%.1fs", tr.duration))
                                             .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                     }
+                                    let maxDur = max(
+                                        VideoTransitionSegment.minDuration + 0.01,
+                                        min(VideoTransitionSegment.maxDuration, max(VideoTransitionSegment.minDuration, CMTimeGetSeconds(state.timelineDuration)))
+                                    )
                                     Slider(
                                         value: Binding(
-                                            get: { tr.duration },
+                                            get: { min(max(VideoTransitionSegment.minDuration, tr.duration), maxDur) },
                                             set: { state.updateTransition(id: tr.id, duration: $0) }
                                         ),
-                                        in: VideoTransitionSegment.minDuration...VideoTransitionSegment.maxDuration,
+                                        in: VideoTransitionSegment.minDuration...maxDur,
                                         onEditingChanged: { editing in
                                             if editing { state.beginTransitionEdit(id: tr.id) } else { state.endTransitionEdit(id: tr.id) }
                                         }
@@ -1371,15 +1398,29 @@ struct LiteVideoEditorSidebarPanel: View {
                     HStack(spacing: 8) {
                         HStack(spacing: 4) {
                             Text("W").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-                            TextField("1920", value: $state.exportSettings.customWidth, format: .number)
-                                .textFieldStyle(.roundedBorder)
-                                .controlSize(.small)
+                            TextField(
+                                "1920",
+                                value: Binding(
+                                    get: { state.exportSettings.customWidth },
+                                    set: { state.exportSettings.customWidth = max(16, min(7680, $0)) }
+                                ),
+                                format: .number
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
                         }
                         HStack(spacing: 4) {
                             Text("H").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-                            TextField("1080", value: $state.exportSettings.customHeight, format: .number)
-                                .textFieldStyle(.roundedBorder)
-                                .controlSize(.small)
+                            TextField(
+                                "1080",
+                                value: Binding(
+                                    get: { state.exportSettings.customHeight },
+                                    set: { state.exportSettings.customHeight = max(16, min(7680, $0)) }
+                                ),
+                                format: .number
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
                         }
                     }
                     .padding(.top, 4)
@@ -1525,6 +1566,7 @@ private struct TrimTimeEditableStepper: View {
     let onCommitText: (String) -> Void
 
     @State private var text: String = ""
+    @State private var didSubmitCurrentFocus: Bool = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -1539,12 +1581,18 @@ private struct TrimTimeEditableStepper: View {
                     .frame(width: 54)
                     .focused($isFocused)
                     .onSubmit {
+                        didSubmitCurrentFocus = true
                         onCommitText(text)
                         isFocused = false
                     }
                     .onChange(of: isFocused) { _, focused in
-                        if !focused {
-                            onCommitText(text)
+                        if focused {
+                            didSubmitCurrentFocus = false
+                        } else {
+                            if !didSubmitCurrentFocus {
+                                onCommitText(text)
+                            }
+                            didSubmitCurrentFocus = false
                             text = VideoEditorState.formatPrecisionTime(seconds)
                         }
                     }

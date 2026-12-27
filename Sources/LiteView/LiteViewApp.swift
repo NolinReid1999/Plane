@@ -70,22 +70,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func detectLoginItemLaunch(notification: Notification?) -> Bool {
+        if hasOpenedExternalFilesOnLaunch || !pendingOpenURLs.isEmpty {
+            return false
+        }
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--background") || args.contains("--login-item") {
             return true
         }
-        if let event = NSAppleEventManager.shared().currentAppleEvent,
-           event.eventID == AEEventID(kAEOpenApplication),
-           let prop = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData)),
-           prop.enumCodeValue == DescType(keyAELaunchedAsLogInItem) {
-            return true
-        }
         let hasFileArgs = args.dropFirst().contains { !$0.hasPrefix("-") && FileManager.default.fileExists(atPath: $0) }
+        if hasFileArgs {
+            return false
+        }
+        if let event = NSAppleEventManager.shared().currentAppleEvent {
+            if event.eventID == AEEventID(kAEOpenDocuments)
+                || event.eventID == AEEventID(kAEPrintDocuments)
+                || event.eventID == AEEventID(kAEOpenContents) {
+                return false
+            }
+            if event.eventID == AEEventID(kAEOpenApplication),
+               let prop = event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData)) {
+                return prop.enumCodeValue == DescType(keyAELaunchedAsLogInItem)
+            }
+        }
         if CapturePreferences.shared.launchAtLogin,
            let isDefaultUserLaunch = (notification?.userInfo?["NSApplicationLaunchIsDefaultUserLaunchKey"] as? NSNumber)?.boolValue,
-           !isDefaultUserLaunch,
-           pendingOpenURLs.isEmpty,
-           !hasFileArgs {
+           !isDefaultUserLaunch {
             return true
         }
         return false
@@ -95,7 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.shared = self
         if detectLoginItemLaunch(notification: notification) {
             launchedSilentlyAtLogin = true
-            NSApp.setActivationPolicy(.accessory)
+            if CapturePreferences.shared.showMenuBarIcon {
+                NSApp.setActivationPolicy(.accessory)
+            }
         }
     }
 
@@ -115,7 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         CapturePreferences.shared.applyAppAppearance()
 
-        let silentLogin = launchedSilentlyAtLogin || detectLoginItemLaunch(notification: notification)
+        let silentLogin = (launchedSilentlyAtLogin || detectLoginItemLaunch(notification: notification))
+            && !hasOpenedExternalFilesOnLaunch
+            && pendingOpenURLs.isEmpty
         launchedSilentlyAtLogin = silentLogin
         didFinishLaunching = true
 
@@ -124,7 +137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if silentLogin {
             // 开机自启：纯后台常驻菜单栏，隐藏 Dock 图标并先隐身 SwiftUI 自动创建的空主窗（待回调注册后再彻底关闭）
-            NSApp.setActivationPolicy(.accessory)
+            if CapturePreferences.shared.showMenuBarIcon {
+                NSApp.setActivationPolicy(.accessory)
+            }
             for win in NSApp.windows {
                 if !(win is NSPanel),
                    !win.className.contains("StatusBar"),
@@ -146,7 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func deliverDidFinishLaunchingIfReady() {
         guard didFinishLaunching, !hasDeliveredDidFinishLaunching, let handler = onDidFinishLaunching else { return }
         hasDeliveredDidFinishLaunching = true
-        handler(launchedSilentlyAtLogin)
+        let effectiveSilent = launchedSilentlyAtLogin && !hasOpenedExternalFilesOnLaunch && pendingOpenURLs.isEmpty
+        handler(effectiveSilent)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -157,6 +173,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        launchedSilentlyAtLogin = false
+        hasOpenedExternalFilesOnLaunch = true
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         if let onOpenURLs {
             onOpenURLs(urls)
         } else {
@@ -173,6 +195,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if NativeRecordingCoordinator.shared.isActive {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "当前正在录屏"
+            alert.informativeText = "退出 Plane 前是否先停止并保存当前录屏？"
+            alert.addButton(withTitle: "停止并保存后退出")
+            alert.addButton(withTitle: "放弃录屏并退出")
+            alert.addButton(withTitle: "取消")
+
+            let resp = alert.runModal()
+            switch resp {
+            case .alertFirstButtonReturn:
+                NativeRecordingCoordinator.shared.finishRecordingForTermination {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                }
+                return .terminateLater
+            case .alertSecondButtonReturn:
+                NativeRecordingCoordinator.shared.discardActiveRecording()
+            default:
+                return .terminateCancel
+            }
+        }
+
+        let hasUnsavedEdits = AppWindowRegistry.shared.allActiveViewModels.contains {
+            $0.isMainWindowVisible && $0.hasUnsavedEditsForWindowClose
+        }
+        if hasUnsavedEdits {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "有未保存的编辑更改"
+            alert.informativeText = "退出 Plane 将放弃当前未保存的图片、拼图、PDF 或视频编辑更改。"
+            alert.addButton(withTitle: "放弃更改并退出")
+            alert.addButton(withTitle: "取消")
+            if alert.runModal() != .alertFirstButtonReturn {
+                return .terminateCancel
+            }
+        }
+
+        return .terminateNow
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -887,6 +954,7 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                 window.isMovableByWindowBackground = false
             }
             Self.hideSystemStandardTrafficLights(in: window)
+            context.coordinator.ensureDelegateProxyAttached(to: window, vm: vm)
             context.coordinator.ensureInteractionGuardAttached(to: window)
             return
         }
@@ -910,12 +978,20 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
         window.minSize = NSSize(width: 680, height: 460)
         // 开机自启静默驻留（或启动阶段尚未判定完成前）：禁止 SwiftUI 首次自动弹出主窗与 Dock 图标
         let isPendingLaunchDecision = !(AppDelegate.shared?.didFinishLaunching ?? false)
+            && !(AppDelegate.shared?.hasOpenedExternalFilesOnLaunch ?? false)
+            && (AppDelegate.shared?.pendingOpenURLs.isEmpty ?? true)
         if AppDelegate.shared?.launchedSilentlyAtLogin == true || isPendingLaunchDecision {
             window.alphaValue = 0
             window.orderOut(nil)
             if AppDelegate.shared?.launchedSilentlyAtLogin == true {
                 vm.isMainWindowVisible = false
                 DispatchQueue.main.async { [weak window] in
+                    guard AppDelegate.shared?.launchedSilentlyAtLogin == true,
+                          AppDelegate.shared?.hasOpenedExternalFilesOnLaunch == false,
+                          (AppDelegate.shared?.pendingOpenURLs.isEmpty ?? true) else {
+                        window?.alphaValue = 1
+                        return
+                    }
                     window?.orderOut(nil)
                     window?.close()
                     window?.alphaValue = 1
@@ -945,13 +1021,21 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
 
         Self.hideSystemStandardTrafficLights(in: window)
 
-        // 严禁覆盖 SwiftUI 的 window.delegate（AppKitWindowController），改为通过 NotificationCenter 监听窗口生命周期
+        // 通过透传代理拦截 windowShouldClose(_:)，同时完整保留 SwiftUI 原生 AppKitWindowController 委托行为
+        context.coordinator.ensureDelegateProxyAttached(to: window, vm: vm)
         context.coordinator.installWindowObservers(for: window)
         context.coordinator.ensureInteractionGuardAttached(to: window)
     }
 
     @MainActor
     static func hideDockIfNoVisibleStandardWindows(excluding closingWindow: NSWindow? = nil) {
+        // 若用户关闭了顶部菜单栏图标，禁止切入 .accessory 模式，保证应用始终可从 Dock 唤起
+        guard CapturePreferences.shared.showMenuBarIcon else {
+            if NSApp.activationPolicy() != .regular {
+                NSApp.setActivationPolicy(.regular)
+            }
+            return
+        }
         let hasOtherVisibleWindow = NSApp.windows.contains { win in
             guard win !== closingWindow else { return false }
             guard win.isVisible, !(win is NSPanel) else { return false }
@@ -966,11 +1050,59 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
         }
     }
 
+    private final class MainWindowDelegateProxy: NSObject, NSWindowDelegate {
+        weak var originalDelegate: (any NSWindowDelegate)?
+        weak var vm: AppViewModel?
+
+        init(originalDelegate: (any NSWindowDelegate)?, vm: AppViewModel?) {
+            self.originalDelegate = originalDelegate
+            self.vm = vm
+            super.init()
+        }
+
+        override func responds(to aSelector: Selector!) -> Bool {
+            if aSelector == #selector(NSWindowDelegate.windowShouldClose(_:)) {
+                return true
+            }
+            if super.responds(to: aSelector) {
+                return true
+            }
+            return originalDelegate?.responds(to: aSelector) ?? false
+        }
+
+        override func forwardingTarget(for aSelector: Selector!) -> Any? {
+            if aSelector == #selector(NSWindowDelegate.windowShouldClose(_:)) {
+                return self
+            }
+            if let orig = originalDelegate, orig.responds(to: aSelector) {
+                return orig
+            }
+            return super.forwardingTarget(for: aSelector)
+        }
+
+        @MainActor
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if let vm, vm.hasUnsavedEditsForWindowClose {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "关闭窗口将放弃当前未保存的编辑更改"
+                alert.informativeText = "关闭此窗口会放弃当前未保存的编辑内容。是否仍要关闭？"
+                alert.addButton(withTitle: "放弃并关闭")
+                alert.addButton(withTitle: "取消")
+                if alert.runModal() != .alertFirstButtonReturn {
+                    return false
+                }
+            }
+            return originalDelegate?.windowShouldClose?(sender) ?? true
+        }
+    }
+
     final class Coordinator: NSObject {
         weak var vm: AppViewModel?
         var windowSessionID: UUID
         weak var configuredWindow: NSWindow?
         private var interactionGuard: MainWindowInteractionGuard?
+        private var windowDelegateProxy: MainWindowDelegateProxy?
         private var windowObservers: [NSObjectProtocol] = []
 
         init(vm: AppViewModel?, windowSessionID: UUID) {
@@ -981,6 +1113,18 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
         deinit {
             for obs in windowObservers {
                 NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        @MainActor
+        func ensureDelegateProxyAttached(to window: NSWindow, vm: AppViewModel) {
+            if let existing = window.delegate as? MainWindowDelegateProxy {
+                existing.vm = vm
+                self.windowDelegateProxy = existing
+            } else {
+                let proxy = MainWindowDelegateProxy(originalDelegate: window.delegate, vm: vm)
+                self.windowDelegateProxy = proxy
+                window.delegate = proxy
             }
         }
 
@@ -1060,7 +1204,26 @@ struct LiquidGlassWindowConfigurator: NSViewRepresentable {
                     }
                     CATransaction.flush()
                     LiteViewMemoryReclaimer.reclaimNow()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    // 延迟到 SwiftUI 完成 isMainWindowVisible=false 视图卸载事务后再做一次托管视图刷新与全缓存回收
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak window] in
+                        MainActor.assumeIsolated {
+                            if let window, !window.isVisible {
+                                window.contentView?.needsLayout = true
+                                window.contentView?.layoutSubtreeIfNeeded()
+                            }
+                            if !AppWindowRegistry.shared.hasOtherVisibleMainWindow(excluding: nil) {
+                                ImageCacheService.shared.clearFullMemoryCaches()
+                                ImagePipelineRenderer.shared.clearCaches()
+                                AppleOfficialIconCache.clear()
+                                if NSApp.activationPolicy() == .accessory {
+                                    MenuBarController.shared.releaseMenuContentIfClosed()
+                                }
+                            }
+                            CATransaction.flush()
+                            LiteViewMemoryReclaimer.reclaimNow()
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                         CATransaction.flush()
                         LiteViewMemoryReclaimer.reclaimNow()
                     }
@@ -1429,7 +1592,7 @@ struct LiteViewApp: App {
             openOrFocusMainWindow(centerOnScreen: true)
         }
         appDelegate.onDidFinishLaunching = { silentLogin in
-            if silentLogin {
+            if silentLogin && !appDelegate.hasOpenedExternalFilesOnLaunch && appDelegate.pendingOpenURLs.isEmpty {
                 for vm in windowRegistry.allActiveViewModels {
                     vm.isMainWindowVisible = false
                     vm.releaseHeavyMemoryForBackground(isLastVisibleWindow: true)
@@ -1523,7 +1686,7 @@ struct LiteViewApp: App {
                 Divider()
 
                 Button("关闭窗口") {
-                    (NSApp.keyWindow ?? NSApp.mainWindow)?.close()
+                    (NSApp.keyWindow ?? NSApp.mainWindow)?.performClose(nil)
                 }
                 .keyboardShortcut("w", modifiers: .command)
             }

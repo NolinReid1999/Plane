@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -181,11 +182,13 @@ private struct SettingsSearchEntry: Identifiable {
     let tab: SettingsTab
     var capturePane: CaptureSubPane?
     var mediaPane: MediaSubPane?
+    var aboutSubTab: Int? = nil
     var keywords: String = ""
 
     var location: String {
         if let capturePane { return "\(tab.rawValue) › \(capturePane.rawValue)" }
         if let mediaPane { return "\(tab.rawValue) › \(mediaPane.rawValue)" }
+        if aboutSubTab == 1 { return "\(tab.rawValue) › 软件更新" }
         return tab.rawValue
     }
 
@@ -242,7 +245,7 @@ private struct SettingsSearchEntry: Identifiable {
             m("所有文件夹默认排序 / 网格排列方向 / 缩略图", .image, "grid sort direction top bottom photos folder"),
             m("保存 / 完成 按钮逻辑", .image, "save done swap"),
             m("侧边栏常用位置", .image, "sidebar locations photos downloads"),
-            g("检查更新与版本信息", .about, "update check version"),
+            SettingsSearchEntry(title: "检查更新与版本信息", tab: .about, aboutSubTab: 1, keywords: "update check version"),
             m("视频自动播放 循环 倍速", .video, "autoplay loop rate"),
             m("视频快进步长 控制条", .video, "seek step controls"),
             g("屏幕录制权限", .permissions, "screen recording"),
@@ -465,6 +468,7 @@ struct SettingsWindowView: View {
         nav.selectedTab = entry.tab
         if let p = entry.capturePane { nav.capturePane = p }
         if let p = entry.mediaPane { nav.mediaPane = p }
+        if let sub = entry.aboutSubTab { nav.aboutSubTab = sub }
         query = ""
     }
 
@@ -714,6 +718,35 @@ private struct GeneralSettingsPage: View {
                     ToggleCell(title: "开机自动启动", isOn: $prefs.launchAtLogin)
                     ToggleCell(title: "显示菜单栏图标", isOn: $prefs.showMenuBarIcon)
                     ToggleCell(title: "快门与完成音效", isOn: $prefs.playCaptureSound)
+                }
+                if prefs.launchAtLoginRequiresApproval {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                        Text("开机自启尚需在「系统设置 → 登录项」中批准后台运行")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("打开登录项设置") {
+                            if #available(macOS 13.0, *) {
+                                SMAppService.openSystemSettingsLoginItems()
+                            }
+                        }
+                        .controlSize(.mini)
+                    }
+                    .padding(.top, 2)
+                } else if let loginErr = prefs.launchAtLoginLastError, !loginErr.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                        Text("开机自启配置失败：\(loginErr)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                    .padding(.top, 2)
                 }
                 settingsDivider()
                 SettingsRow(title: "外观主题") {
@@ -3030,9 +3063,30 @@ private struct AboutSettingsPage: View {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                         .replacingOccurrences(of: #"^[vV]"#, with: "", options: .regularExpression)
                     if PlaneReleaseConfig.isVersion(remoteClean, newerThan: currentShort) {
-                        let dmgAssetURL = payload.assets?
-                            .first(where: { $0.name.lowercased().hasSuffix(".dmg") })
-                            .flatMap { URL(string: $0.browser_download_url) }
+                        let dmgAssets = (payload.assets ?? []).filter { $0.name.lowercased().hasSuffix(".dmg") }
+                        let preferredAsset: GitHubLatestReleasePayload.Asset? = {
+                            #if arch(arm64)
+                            return dmgAssets.first(where: {
+                                let lower = $0.name.lowercased()
+                                return lower.contains("arm64") || lower.contains("apple")
+                            }) ?? dmgAssets.first(where: {
+                                $0.name.lowercased().contains("universal")
+                            }) ?? dmgAssets.first(where: {
+                                let lower = $0.name.lowercased()
+                                return !lower.contains("x86_64") && !lower.contains("intel")
+                            }) ?? dmgAssets.first
+                            #else
+                            return dmgAssets.first(where: {
+                                let lower = $0.name.lowercased()
+                                return lower.contains("x86_64") || lower.contains("intel")
+                            }) ?? dmgAssets.first(where: {
+                                $0.name.lowercased().contains("universal")
+                            }) ?? dmgAssets.first(where: {
+                                !$0.name.lowercased().contains("arm64")
+                            }) ?? dmgAssets.first
+                            #endif
+                        }()
+                        let dmgAssetURL = preferredAsset.flatMap { URL(string: $0.browser_download_url) }
                         availableUpdateVersion = remoteClean
                         availableUpdateURL = dmgAssetURL ?? URL(string: payload.html_url) ?? PlaneReleaseConfig.releasesPageURL
                         updateMessage = "发现新版本：Plane \(remoteClean)（当前 \(version)）"
@@ -3201,17 +3255,39 @@ private struct HotkeyRecorderRow: View {
     let onChange: (ShortcutConfig?) -> Void
     let onReset: () -> Void
 
+    @ObservedObject private var prefs = CapturePreferences.shared
+    @ObservedObject private var hotkeyManager = GlobalCaptureHotkeyManager.shared
     @State private var isRecording = false
     @State private var monitor: Any?
     @State private var recordingWindow: NSWindow?
+    @State private var recorderHint: String? = nil
 
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(action.title)
-                    .font(.system(size: 14, weight: .medium))
-                if let sc = shortcut,
-                   let conflict = SystemScreenshotConflictChecker.systemConflictName(for: sc) {
+                HStack(spacing: 6) {
+                    Text(action.title)
+                        .font(.system(size: 14, weight: .medium))
+                    if isEnabled && hotkeyManager.failedHotkeyActions.contains(action) {
+                        Label("注册失败", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.red.opacity(0.12)))
+                            .help("系统未能注册此全局快捷键，可能已被其他应用或系统占用")
+                    }
+                }
+                if let hint = recorderHint {
+                    Text(hint)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.orange)
+                } else if isEnabled && hotkeyManager.failedHotkeyActions.contains(action) {
+                    Text("全局热键注册失败，可能与其他应用或系统快捷键冲突，请更换组合键")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.red)
+                } else if let sc = shortcut,
+                          let conflict = SystemScreenshotConflictChecker.systemConflictName(for: sc) {
                     Text("与 \(conflict) 键位相同，如无效请在系统键盘设置中关闭系统项")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.orange)
@@ -3286,6 +3362,7 @@ private struct HotkeyRecorderRow: View {
 
     private func startRecording() {
         stopRecording()
+        recorderHint = nil
         ActiveHotkeyRecorderRegistry.shared.beginRecording(for: action) { [self] in
             stopRecording()
         }
@@ -3299,19 +3376,42 @@ private struct HotkeyRecorderRow: View {
                 return event
             }
             if event.keyCode == UInt16(kVK_Escape) {
+                recorderHint = nil
                 stopRecording()
                 return nil
             }
             if event.keyCode == UInt16(kVK_Delete) || event.keyCode == UInt16(kVK_ForwardDelete),
                event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+                recorderHint = nil
                 onChange(nil)
                 stopRecording()
                 return nil
             }
             if let cfg = ShortcutConfig(from: event) {
-                onChange(cfg)
+                recorderHint = nil
                 stopRecording()
+                if let conflictAction = GlobalCaptureHotkeyAction.allCases.first(where: {
+                    $0 != action && prefs.effectiveShortcut(for: $0) == cfg
+                }) {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "快捷键「\(cfg.displayString)」已被「\(conflictAction.title)」占用"
+                    alert.informativeText = "是否覆盖并分配给「\(action.title)」（将清空「\(conflictAction.title)」的快捷键）？"
+                    alert.addButton(withTitle: "覆盖并绑定")
+                    alert.addButton(withTitle: "取消")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        prefs.setCustomShortcut(nil, for: conflictAction)
+                        onChange(cfg)
+                    } else {
+                        recorderHint = "已保留原有键位（「\(cfg.displayString)」与「\(conflictAction.title)」冲突）"
+                    }
+                } else {
+                    onChange(cfg)
+                }
                 return nil
+            }
+            if event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+                recorderHint = "请同时按下至少一个修饰键（⌘ / ⌥ / ⌃ / ⇧）与目标按键"
             }
             return nil
         }
@@ -3725,12 +3825,34 @@ private struct MediaFormatHandlerStatus: Equatable {
 }
 
 private struct DefaultFileAssociationSection: View {
+    private static let previousAppsDefaultsKey = "LiteView.fileAssoc.previousNonLiteViewApps"
+
     let category: MediaAssociationCategory
 
     @State private var statuses: [String: MediaFormatHandlerStatus] = [:]
-    @State private var previousNonLiteViewApps: [String: URL] = [:]
+    @State private var previousNonLiteViewApps: [String: URL] = Self.loadPersistedPreviousApps()
     @State private var isUpdating: Bool = false
     @State private var statusBanner: String? = nil
+    @State private var statusBannerIsError: Bool = false
+
+    private static func loadPersistedPreviousApps() -> [String: URL] {
+        guard let raw = UserDefaults.standard.dictionary(forKey: previousAppsDefaultsKey) as? [String: String] else {
+            return [:]
+        }
+        var result: [String: URL] = [:]
+        for (k, path) in raw where FileManager.default.fileExists(atPath: path) {
+            result[k] = URL(fileURLWithPath: path)
+        }
+        return result
+    }
+
+    private func persistPreviousApps(_ map: [String: URL]) {
+        var existing = UserDefaults.standard.dictionary(forKey: Self.previousAppsDefaultsKey) as? [String: String] ?? [:]
+        for (k, url) in map {
+            existing[k] = url.path
+        }
+        UserDefaults.standard.set(existing, forKey: Self.previousAppsDefaultsKey)
+    }
 
     private var formats: [MediaFormatAssociationItem] { category.formats }
 
@@ -3771,7 +3893,7 @@ private struct DefaultFileAssociationSection: View {
                 if let banner = statusBanner {
                     Text(banner)
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(statusBannerIsError ? Color.orange : Color.accentColor)
                 }
 
                 LazyVGrid(
@@ -3844,6 +3966,7 @@ private struct DefaultFileAssociationSection: View {
         let myBundleID = Bundle.main.bundleIdentifier ?? "com.nolin.Plane"
         let myBundleURL = Bundle.main.bundleURL.standardizedFileURL
         var next: [String: MediaFormatHandlerStatus] = [:]
+        var changedPrevious = false
 
         for item in formats {
             let types = item.resolvedUTTypes()
@@ -3855,7 +3978,10 @@ private struct DefaultFileAssociationSection: View {
                 return false
             }()
             if !isMine, let url = handlerURL {
-                previousNonLiteViewApps[item.id] = url
+                if previousNonLiteViewApps[item.id]?.standardizedFileURL != url.standardizedFileURL {
+                    previousNonLiteViewApps[item.id] = url
+                    changedPrevious = true
+                }
             }
             let appName: String = {
                 if isMine { return "Plane" }
@@ -3868,19 +3994,27 @@ private struct DefaultFileAssociationSection: View {
                 currentAppURL: handlerURL
             )
         }
+        if changedPrevious {
+            persistPreviousApps(previousNonLiteViewApps)
+        }
         statuses = next
     }
 
     private func setAssociation(for item: MediaFormatAssociationItem, bindToLiteView: Bool) {
-        let targetAppURL: URL = bindToLiteView
-            ? Bundle.main.bundleURL
-            : (previousNonLiteViewApps[item.id] ?? category.systemFallbackAppURL)
+        let fallbackURL: URL = {
+            if let prev = previousNonLiteViewApps[item.id], FileManager.default.fileExists(atPath: prev.path) {
+                return prev
+            }
+            return category.systemFallbackAppURL
+        }()
+        let targetAppURL: URL = bindToLiteView ? Bundle.main.bundleURL : fallbackURL
 
         let types = item.resolvedUTTypes()
         guard !types.isEmpty else { return }
 
         isUpdating = true
         statusBanner = nil
+        statusBannerIsError = false
         Task { @MainActor in
             var lastError: Error?
             for ut in types {
@@ -3894,8 +4028,10 @@ private struct DefaultFileAssociationSection: View {
             refreshStatuses()
             isUpdating = false
             if let err = lastError, statuses[item.id]?.isLiteViewDefault != bindToLiteView {
+                statusBannerIsError = true
                 statusBanner = "设置 \(item.title) 默认应用失败：\(err.localizedDescription)"
             } else {
+                statusBannerIsError = false
                 statusBanner = bindToLiteView
                     ? "已将 \(item.title) 默认打开方式绑定为 Plane"
                     : "已恢复 \(item.title) 的默认打开方式"
@@ -3906,21 +4042,61 @@ private struct DefaultFileAssociationSection: View {
     private func applyBatch(bindToLiteView: Bool) {
         isUpdating = true
         statusBanner = nil
+        statusBannerIsError = false
         Task { @MainActor in
+            var succeededItems = 0
+            var failedItems = 0
             for item in formats {
-                let targetAppURL: URL = bindToLiteView
-                    ? Bundle.main.bundleURL
-                    : (previousNonLiteViewApps[item.id] ?? category.systemFallbackAppURL)
-                for ut in item.resolvedUTTypes() {
-                    try? await NSWorkspace.shared.setDefaultApplication(at: targetAppURL, toOpen: ut)
+                let fallbackURL: URL = {
+                    if let prev = previousNonLiteViewApps[item.id], FileManager.default.fileExists(atPath: prev.path) {
+                        return prev
+                    }
+                    return category.systemFallbackAppURL
+                }()
+                let targetAppURL: URL = bindToLiteView ? Bundle.main.bundleURL : fallbackURL
+                let types = item.resolvedUTTypes()
+                guard !types.isEmpty else { continue }
+                var itemSucceededAny = false
+                var itemHadError = false
+                for ut in types {
+                    do {
+                        try await NSWorkspace.shared.setDefaultApplication(at: targetAppURL, toOpen: ut)
+                        itemSucceededAny = true
+                    } catch {
+                        itemHadError = true
+                    }
+                }
+                if itemHadError && !itemSucceededAny {
+                    failedItems += 1
+                } else {
+                    succeededItems += 1
                 }
             }
             try? await Task.sleep(nanoseconds: 180_000_000)
             refreshStatuses()
             isUpdating = false
-            statusBanner = bindToLiteView
-                ? "已将所列全部格式绑定为 Plane 默认打开"
-                : "已恢复所列全部格式的系统默认打开方式"
+            // 以实际系统查询结果兜底校验
+            let actualFailed = formats.filter {
+                (statuses[$0.id]?.isLiteViewDefault ?? false) != bindToLiteView
+            }.count
+            let finalFailed = max(failedItems, actualFailed)
+            let finalSucceeded = max(0, formats.count - finalFailed)
+            if finalFailed == 0 {
+                statusBannerIsError = false
+                statusBanner = bindToLiteView
+                    ? "已将全部 \(finalSucceeded) 项格式绑定为 Plane 默认打开"
+                    : "已恢复全部 \(finalSucceeded) 项格式的默认打开方式"
+            } else if finalSucceeded > 0 {
+                statusBannerIsError = true
+                statusBanner = bindToLiteView
+                    ? "已绑定 \(finalSucceeded) 项，\(finalFailed) 项失败"
+                    : "已恢复 \(finalSucceeded) 项，\(finalFailed) 项失败"
+            } else {
+                statusBannerIsError = true
+                statusBanner = bindToLiteView
+                    ? "绑定失败（\(finalFailed) 项未能设置默认应用）"
+                    : "恢复失败（\(finalFailed) 项未能恢复默认应用）"
+            }
         }
     }
 }

@@ -80,6 +80,7 @@ struct PDFStudioView: View {
         }
         .onDisappear {
             removeKeyboardMonitor()
+            state.detachColorPanelIfNeeded()
         }
     }
 
@@ -133,12 +134,13 @@ struct PDFStudioView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(state.isExporting ? Color.secondary.opacity(0.55) : Color.accentColor)
                     .padding(.horizontal, 12)
                     .frame(height: 34)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .disabled(state.isExporting)
                 .frame(height: 38)
                 .blocksWindowDrag()
                 .glassEffect(.regular.interactive(), in: .capsule)
@@ -170,11 +172,12 @@ struct PDFStudioView: View {
                                 .font(.system(size: 11, weight: .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(Color.primary)
+                        .foregroundStyle(state.isExporting ? Color.secondary.opacity(0.55) : Color.primary)
                         .frame(width: 84, height: 32)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(state.isExporting)
                     .help("打印多页 PDF (⌘P)")
 
                     Divider()
@@ -1440,7 +1443,10 @@ private struct PDFPageThumbnailCard: View {
                             }
                             thumbHoverActionButton(symbol: "plus.square.on.square", help: "复制此页", action: onDuplicate)
                             if totalPages > 1 {
-                                thumbHoverActionButton(symbol: "trash", help: "删除此页", isDestructive: true, action: onDelete)
+                                thumbHoverActionButton(symbol: "trash", help: "删除此页", isDestructive: true) {
+                                    isHovering = false
+                                    onDelete()
+                                }
                             }
                         }
                         .fixedSize()
@@ -1911,32 +1917,63 @@ private struct PDFAnnotationHitShape: Shape {
         let style = StrokeStyle(lineWidth: baseStroke, lineCap: .round, lineJoin: .round)
 
         switch annotation.kind {
-        case .arrow(let start, let end), .line(let start, let end):
+        case .arrow(let start, let end), .doubleArrow(let start, let end), .line(let start, let end):
+            let p1 = toLocal(start)
+            let p2 = toLocal(end)
+            if hypot(p2.x - p1.x, p2.y - p1.y) < 0.5 {
+                let r = max(11, baseStroke * 0.5)
+                var p = Path()
+                p.addEllipse(in: CGRect(x: p1.x - r, y: p1.y - r, width: r * 2, height: r * 2))
+                return p
+            }
             var p = Path()
-            p.move(to: toLocal(start))
-            p.addLine(to: toLocal(end))
+            p.move(to: p1)
+            p.addLine(to: p2)
+            return p.strokedPath(style)
+        case .curve(let start, let control, let end):
+            let p1 = toLocal(start)
+            let pc = toLocal(control)
+            let p2 = toLocal(end)
+            if hypot(p2.x - p1.x, p2.y - p1.y) < 0.5 && hypot(pc.x - p1.x, pc.y - p1.y) < 0.5 {
+                let r = max(11, baseStroke * 0.5)
+                var p = Path()
+                p.addEllipse(in: CGRect(x: p1.x - r, y: p1.y - r, width: r * 2, height: r * 2))
+                return p
+            }
+            var p = Path()
+            p.move(to: p1)
+            p.addQuadCurve(to: p2, control: pc)
             return p.strokedPath(style)
         case .freehand(let pts), .pencil(let pts):
             guard let first = pts.first else { return Path(rect) }
+            if pts.count == 1 {
+                let c = toLocal(first)
+                let r = max(11, baseStroke * 0.5)
+                var p = Path()
+                p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+                return p
+            }
             var p = Path()
             p.move(to: toLocal(first))
             for pt in pts.dropFirst() {
                 p.addLine(to: toLocal(pt))
             }
-            if pts.count == 1 {
-                let c = toLocal(first)
-                p.addEllipse(in: CGRect(x: c.x - 11, y: c.y - 11, width: 22, height: 22))
-                return p
-            }
             return p.strokedPath(style)
         case .mosaic(let pts, let mRect, _, _):
             if mRect == nil, let first = pts.first {
+                if pts.count == 1 {
+                    let c = toLocal(first)
+                    let r = max(11, baseStroke * 0.5)
+                    var p = Path()
+                    p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+                    return p
+                }
                 var p = Path()
                 p.move(to: toLocal(first))
                 for pt in pts.dropFirst() {
                     p.addLine(to: toLocal(pt))
                 }
-                return pts.count == 1 ? Path(rect) : p.strokedPath(style)
+                return p.strokedPath(style)
             }
             return Path(rect)
         default:
@@ -2143,9 +2180,11 @@ private struct PDFCanvasImageItemView: View {
                 .clipped()
 
             if isCropping {
+                let uncroppedAspect = CGFloat(max(1, displayedCGImage.width)) / CGFloat(max(1, displayedCGImage.height))
                 PDFInlineCropOverlay(
                     cropRect: $state.draftCropRect,
                     containerSize: rect.size,
+                    imageAspectRatio: uncroppedAspect,
                     aspectPreset: state.cropAspectPreset,
                     isPortrait: state.isCropAspectPortrait
                 )
@@ -2406,6 +2445,7 @@ private struct PDFCanvasImageItemView: View {
 private struct PDFInlineCropOverlay: View {
     @Binding var cropRect: CGRect
     let containerSize: CGSize
+    let imageAspectRatio: CGFloat
     var aspectPreset: CropAspectPreset = .free
     var isPortrait: Bool = false
 
@@ -2514,7 +2554,7 @@ private struct PDFInlineCropOverlay: View {
                                 var nextRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
                                 if let rawRatio = aspectPreset.ratio, containerSize.width > 1, containerSize.height > 1 {
                                     let targetRatio = isPortrait ? (1.0 / rawRatio) : rawRatio
-                                    let imgAspect = containerSize.width / containerSize.height
+                                    let imgAspect = max(0.05, imageAspectRatio)
                                     let normRatio = targetRatio / imgAspect
                                     let maxAvailW: CGFloat = (corner == .tl || corner == .bl) ? start.maxX : (1.0 - start.minX)
                                     let maxAvailH: CGFloat = (corner == .tl || corner == .tr) ? start.maxY : (1.0 - start.minY)

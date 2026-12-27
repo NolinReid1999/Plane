@@ -268,6 +268,8 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     @Published var selectedImageID: UUID? {
         didSet {
             if selectedImageID != oldValue {
+                cropAspectPreset = .free
+                isCropAspectPortrait = false
                 syncDraftCropToSelectedImage()
                 refreshSelectedImageEditorAssets()
             }
@@ -391,6 +393,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     @Published var suggestedDocumentName: String = "Plane-文档"
     @Published var lastSavedPDFURL: URL? = nil
     @Published var statusToast: String? = nil
+    @Published var isExporting: Bool = false
 
     private struct Snapshot {
         let pages: [PDFStudioPage]
@@ -401,6 +404,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
+    private var hasSavedCurrentState: Bool = false
     private var isDraggingContinuousEdit: Bool = false
     private var continuousEditPreSnapshot: Snapshot? = nil
     private var assetRefreshTask: Task<Void, Never>? = nil
@@ -410,6 +414,23 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var supportsCanvasSampling: Bool { false }
+
+    var isEditingInlineText: Bool {
+        editingTextNormalizedOrigin != nil
+    }
+
+    var isDraftingCrop: Bool {
+        guard activeTab == .crop, let item = selectedImage else { return false }
+        let committed = item.editState.cropRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        return abs(draftCropRect.minX - committed.minX) > 0.002
+            || abs(draftCropRect.minY - committed.minY) > 0.002
+            || abs(draftCropRect.width - committed.width) > 0.002
+            || abs(draftCropRect.height - committed.height) > 0.002
+    }
+
+    var hasUnsavedChanges: Bool {
+        (!undoStack.isEmpty && !hasSavedCurrentState) || isEditingInlineText || isDraftingCrop
+    }
 
     var isCurrentSelectedOrPageDirty: Bool {
         if let sel = selectedImage, !sel.editState.isClean { return true }
@@ -442,26 +463,22 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         self.isPhotosSidebarVisible = isPhotosSidebarVisible
 
         let pageID = UUID()
-        var page = PDFStudioPage(
-            id: pageID,
-            sizePreset: defaultPreset,
-            orientation: .portrait,
-            marginPt: 28,
-            items: [],
-            annotations: []
-        )
-        var item = PDFPlacedImageItem(
+        let initialMargin: CGFloat = (defaultPreset == .fitImage) ? 0 : 28
+        let item = PDFPlacedImageItem(
             title: title,
             sourceURL: sourceURL,
             originalCGImage: initialImage,
             editState: initialEditState
         )
-        item.normalizedFrame = Self.fittedNormalizedFrame(
-            imageAspect: item.effectiveAspectRatio,
-            pageSize: page.pageSizePoints,
-            marginPt: page.marginPt
+        var page = PDFStudioPage(
+            id: pageID,
+            sizePreset: defaultPreset,
+            orientation: .portrait,
+            marginPt: initialMargin,
+            items: [item],
+            annotations: []
         )
-        page.items = [item]
+        page.items[0].normalizedFrame = Self.fittedSingleItemFrame(for: page.items[0], on: page)
 
         self.pages = [page]
         self.selectedPageID = pageID
@@ -495,31 +512,27 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         self.captureHistorySubfolders = captureHistorySubfolders
         self.isPhotosSidebarVisible = isPhotosSidebarVisible
 
+        let initialMargin: CGFloat = (defaultPreset == .fitImage) ? 0 : 28
         var builtPages: [PDFStudioPage] = []
         for entry in initialImages {
-            var page = PDFStudioPage(
-                id: UUID(),
-                sizePreset: defaultPreset,
-                orientation: .portrait,
-                marginPt: 28,
-                items: [],
-                annotations: []
-            )
-            var item = PDFPlacedImageItem(
+            let item = PDFPlacedImageItem(
                 title: entry.title,
                 sourceURL: entry.sourceURL,
                 originalCGImage: entry.image
             )
-            item.normalizedFrame = Self.fittedNormalizedFrame(
-                imageAspect: item.effectiveAspectRatio,
-                pageSize: page.pageSizePoints,
-                marginPt: page.marginPt
+            var page = PDFStudioPage(
+                id: UUID(),
+                sizePreset: defaultPreset,
+                orientation: .portrait,
+                marginPt: initialMargin,
+                items: [item],
+                annotations: []
             )
-            page.items = [item]
+            page.items[0].normalizedFrame = Self.fittedSingleItemFrame(for: page.items[0], on: page)
             builtPages.append(page)
         }
         if builtPages.isEmpty {
-            builtPages.append(PDFStudioPage(sizePreset: defaultPreset, orientation: .portrait, marginPt: 28))
+            builtPages.append(PDFStudioPage(sizePreset: defaultPreset, orientation: .portrait, marginPt: initialMargin))
         }
 
         self.pages = builtPages
@@ -681,16 +694,38 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             let pageSize = pages[selectedPageIndex].pageSizePoints
             pages[selectedPageIndex].items[idx].editState = ImageEditState()
             pages[selectedPageIndex].items[idx].rerender()
-            let origAspect = pages[selectedPageIndex].items[idx].effectiveAspectRatio
-            let newNormH = (oldFrame.width * pageSize.width) / max(0.05, origAspect) / max(1, pageSize.height)
-            let clampedH = max(0.05, min(1.0, newNormH))
-            let newNormW = (clampedH * pageSize.height * origAspect) / max(1, pageSize.width)
+            let origAspect = max(0.05, pages[selectedPageIndex].items[idx].effectiveAspectRatio)
+            let pageW = max(1, pageSize.width)
+            let pageH = max(1, pageSize.height)
+            var newNormW = max(0.05, min(1.0, oldFrame.width))
+            var newNormH = (newNormW * pageW) / origAspect / pageH
+            if newNormH > 1.0 {
+                let s = 1.0 / newNormH
+                newNormH = 1.0
+                newNormW *= s
+            }
+            if newNormH < 0.05 {
+                let s = 0.05 / max(0.0001, newNormH)
+                newNormH = 0.05
+                newNormW *= s
+            }
+            if newNormW > 1.0 {
+                let s = 1.0 / newNormW
+                newNormW = 1.0
+                newNormH *= s
+            }
+            newNormW = max(0.05, min(1.0, newNormW))
+            newNormH = max(0.05, min(1.0, newNormH))
+            let originX = max(0, min(max(0, 1.0 - newNormW), oldFrame.midX - newNormW * 0.5))
+            let originY = max(0, min(max(0, 1.0 - newNormH), oldFrame.midY - newNormH * 0.5))
             pages[selectedPageIndex].items[idx].normalizedFrame = CGRect(
-                x: oldFrame.midX - newNormW * 0.5,
-                y: oldFrame.midY - clampedH * 0.5,
+                x: originX,
+                y: originY,
                 width: newNormW,
-                height: clampedH
+                height: newNormH
             )
+            cropAspectPreset = .free
+            isCropAspectPortrait = false
             syncDraftCropToSelectedImage()
             refreshHistogramOnly()
         }
@@ -1078,8 +1113,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
 
         if let existingID, pages.indices.contains(selectedPageIndex),
            let idx = pages[selectedPageIndex].annotations.firstIndex(where: { $0.id == existingID }) {
-            recordUndoPoint()
-            pages[selectedPageIndex].annotations[idx].kind = .text(
+            let newKind: AnnotationKind = .text(
                 origin: origin,
                 text: content,
                 fontName: textFontName,
@@ -1088,8 +1122,15 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                 isItalic: textIsItalic,
                 spans: spans
             )
+            let cur = pages[selectedPageIndex].annotations[idx]
+            if cur.kind == newKind && cur.color == annotationColor && cur.opacity == annotationOpacity {
+                return
+            }
+            recordUndoPoint()
+            pages[selectedPageIndex].annotations[idx].kind = newKind
             pages[selectedPageIndex].annotations[idx].color = annotationColor
             pages[selectedPageIndex].annotations[idx].opacity = annotationOpacity
+            refreshEstimatedPDFSize(debounced: true)
         } else {
             let item = AnnotationItem(
                 kind: .text(
@@ -1362,18 +1403,10 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     private func applyAspectRatioToDraftCrop() {
-        guard let item = selectedImage else { return }
+        guard let item = selectedImage,
+              let rawRatio = cropAspectPreset.ratio else { return }
         let baseAspect = uncroppedRenderedAspectRatio(for: item)
-        let targetRatio: CGFloat? = {
-            switch cropAspectPreset {
-            case .free: return nil
-            case .square: return 1.0
-            case .ratio4x3: return isCropAspectPortrait ? (3.0 / 4.0) : (4.0 / 3.0)
-            case .ratio16x9: return isCropAspectPortrait ? (9.0 / 16.0) : (16.0 / 9.0)
-            case .ratio3x2: return isCropAspectPortrait ? (2.0 / 3.0) : (3.0 / 2.0)
-            }
-        }()
-        guard let targetRatio else { return }
+        let targetRatio = isCropAspectPortrait ? (1.0 / rawRatio) : rawRatio
         let cx = draftCropRect.midX
         let cy = draftCropRect.midY
         let normRatio = targetRatio / max(0.05, baseAspect)
@@ -1410,6 +1443,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     func resetSelectedCropAndRotation() {
         guard selectedImage != nil else { return }
         cropAspectPreset = .free
+        isCropAspectPortrait = false
         draftCropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
         mutateSelectedImage(recordUndo: true, keepFrameAspect: true) { item in
             item.editState.cropRect = nil
@@ -1450,12 +1484,19 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                     self.showToast("未能识别到可抠出的主体")
                     return
                 }
-                guard self.pages.indices.contains(self.selectedPageIndex),
-                      let idx = self.pages[self.selectedPageIndex].items.firstIndex(where: { $0.id == targetID }) else { return }
+                var foundLocation: (pageIdx: Int, itemIdx: Int)? = nil
+                for pIdx in self.pages.indices {
+                    if let iIdx = self.pages[pIdx].items.firstIndex(where: { $0.id == targetID }) {
+                        foundLocation = (pIdx, iIdx)
+                        break
+                    }
+                }
+                guard let (pIdx, idx) = foundLocation else { return }
                 self.recordUndoPoint()
-                self.pages[self.selectedPageIndex].items[idx].removedBGCGImage = masked
-                self.pages[self.selectedPageIndex].items[idx].editState.isBackgroundRemoved = true
-                self.pages[self.selectedPageIndex].items[idx].rerender()
+                self.pages[pIdx].items[idx].removedBGCGImage = masked
+                self.pages[pIdx].items[idx].editState.isBackgroundRemoved = true
+                self.pages[pIdx].items[idx].rerender()
+                self.refreshEstimatedPDFSize(debounced: true)
                 self.showToast("已移除背景")
             }
         }
@@ -1528,6 +1569,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             undoStack.removeFirst()
         }
         redoStack.removeAll()
+        hasSavedCurrentState = false
     }
 
     func recordUndoPoint() {
@@ -1535,9 +1577,10 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func undo() {
-        cancelInlineTextEditing()
+        commitInlineTextIfNeeded()
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(captureSnapshot())
+        hasSavedCurrentState = false
         pages = prev.pages
         selectedPageID = prev.selectedPageID
         selectedImageID = prev.selectedImageID
@@ -1549,9 +1592,10 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func redo() {
-        cancelInlineTextEditing()
+        commitInlineTextIfNeeded()
         guard let next = redoStack.popLast() else { return }
         undoStack.append(captureSnapshot())
+        hasSavedCurrentState = false
         pages = next.pages
         selectedPageID = next.selectedPageID
         selectedImageID = next.selectedImageID
@@ -1744,11 +1788,17 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     private var markupColorPanelBridge: PageBackgroundColorPanelBridge? = nil
 
     func openSystemColorPanelForPageBackground() {
+        markupColorPanelBridge = nil
         let initial = currentPage?.backgroundColor ?? RGBAColor(red: 1, green: 1, blue: 1, alpha: 1)
         var didPushUndo = false
+        var lastPageID: UUID? = nil
         let bridge = PageBackgroundColorPanelBridge { [weak self] picked in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                if lastPageID != self.selectedPageID {
+                    lastPageID = self.selectedPageID
+                    didPushUndo = false
+                }
                 self.setCurrentPageBackgroundColor(picked, recordUndo: !didPushUndo)
                 didPushUndo = true
             }
@@ -1758,16 +1808,35 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     }
 
     func openSystemColorPanelForMarkup() {
+        pageBgColorPanelBridge = nil
         var didPushUndo = false
+        var lastTargetKey: (UUID, UUID?)? = nil
         let bridge = PageBackgroundColorPanelBridge { [weak self] picked in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                let currentKey: (UUID, UUID?) = (self.selectedPageID, self.selectedAnnotationID)
+                if lastTargetKey == nil || lastTargetKey!.0 != currentKey.0 || lastTargetKey!.1 != currentKey.1 {
+                    lastTargetKey = currentKey
+                    didPushUndo = false
+                }
                 self.setAnnotationColor(picked, recordUndo: !didPushUndo)
                 didPushUndo = true
             }
         }
         markupColorPanelBridge = bridge
         bridge.present(initialColor: annotationColor)
+    }
+
+    func detachColorPanelIfNeeded() {
+        guard pageBgColorPanelBridge != nil || markupColorPanelBridge != nil else { return }
+        pageBgColorPanelBridge = nil
+        markupColorPanelBridge = nil
+        let panel = NSColorPanel.shared
+        panel.setTarget(nil)
+        panel.setAction(nil)
+        if panel.isVisible {
+            panel.orderOut(nil)
+        }
     }
 
     func applyCurrentPageSetupToAllPages() {
@@ -1798,12 +1867,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
     private func refitSingleImageIfOnlyOne(onPageIndex idx: Int) {
         guard pages.indices.contains(idx), pages[idx].items.count == 1 else { return }
         let page = pages[idx]
-        let item = page.items[0]
-        pages[idx].items[0].normalizedFrame = Self.fittedNormalizedFrame(
-            imageAspect: item.effectiveAspectRatio,
-            pageSize: page.pageSizePoints,
-            marginPt: page.marginPt
-        )
+        pages[idx].items[0].normalizedFrame = Self.fittedSingleItemFrame(for: page.items[0], on: page)
     }
 
     // MARK: - 插入图片（本 App 当前文件夹多选导入 / 外部文件浏览 / 拖拽导入）
@@ -1843,25 +1907,20 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
             var lastPageID = selectedPageID
             var lastItemID: UUID? = nil
             for (url, cg) in loaded {
+                let item = PDFPlacedImageItem(
+                    title: url.lastPathComponent,
+                    sourceURL: url,
+                    originalCGImage: cg
+                )
                 var page = PDFStudioPage(
                     sizePreset: template.sizePreset,
                     orientation: template.orientation,
                     marginPt: template.marginPt,
                     backgroundColor: template.backgroundColor,
-                    items: [],
+                    items: [item],
                     annotations: []
                 )
-                var item = PDFPlacedImageItem(
-                    title: url.lastPathComponent,
-                    sourceURL: url,
-                    originalCGImage: cg
-                )
-                item.normalizedFrame = Self.fittedNormalizedFrame(
-                    imageAspect: item.effectiveAspectRatio,
-                    pageSize: page.pageSizePoints,
-                    marginPt: page.marginPt
-                )
-                page.items = [item]
+                page.items[0].normalizedFrame = Self.fittedSingleItemFrame(for: page.items[0], on: page)
                 pages.insert(page, at: min(insertPos, pages.count))
                 insertPos += 1
                 lastPageID = page.id
@@ -1874,8 +1933,6 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         } else {
             guard pages.indices.contains(selectedPageIndex) else { return }
             let idx = selectedPageIndex
-            let pageSize = pages[idx].pageSizePoints
-            let margin = pages[idx].marginPt
             var lastID: UUID? = nil
             for (offsetIdx, pair) in loaded.enumerated() {
                 let (url, cg) = pair
@@ -1886,12 +1943,14 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                 )
                 let existingCount = pages[idx].items.count
                 if existingCount == 0 && loaded.count == 1 {
-                    item.normalizedFrame = Self.fittedNormalizedFrame(
-                        imageAspect: item.effectiveAspectRatio,
-                        pageSize: pageSize,
-                        marginPt: margin
+                    pages[idx].items.append(item)
+                    pages[idx].items[0].normalizedFrame = Self.fittedSingleItemFrame(
+                        for: pages[idx].items[0],
+                        on: pages[idx]
                     )
                 } else {
+                    let pageSize = pages[idx].pageSizePoints
+                    let margin = pages[idx].marginPt
                     var rect = Self.fittedNormalizedFrame(
                         imageAspect: item.effectiveAspectRatio,
                         pageSize: pageSize,
@@ -1902,8 +1961,8 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
                     rect.origin.x = min(1.0 - rect.width - 0.02, max(0.02, rect.origin.x + shift - 0.04))
                     rect.origin.y = min(1.0 - rect.height - 0.02, max(0.02, rect.origin.y + shift - 0.04))
                     item.normalizedFrame = rect
+                    pages[idx].items.append(item)
                 }
-                pages[idx].items.append(item)
                 lastID = item.id
             }
             selectedImageID = lastID
@@ -2136,72 +2195,76 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         }
     }
 
-    // MARK: - 另存 / 直接保存 PDF / 系统打印
+    // MARK: - 另存 PDF / 系统打印
 
-    /// 另存为 PDF（始终弹出系统保存面板让用户选择位置与文件名）
+    /// 另存为 PDF（始终弹出系统保存面板让用户选择位置与文件名，并在后台线程生成写入）
     func saveAsPDFWithPanel() {
+        commitInlineTextIfNeeded()
+        guard !isExporting else { return }
         PDFStudioExporter.exportWithSavePanel(
             pages: pages,
             compression: compressionSpec,
             suggestedName: suggestedDocumentName,
-            initialDirectory: lastSavedPDFURL?.deletingLastPathComponent() ?? currentFolderURL
+            initialDirectory: lastSavedPDFURL?.deletingLastPathComponent() ?? currentFolderURL,
+            onBeginExport: { [weak self] in
+                self?.isExporting = true
+                self?.showToast("正在导出 PDF…")
+            }
         ) { [weak self] result in
+            guard let self else { return }
+            self.isExporting = false
             switch result {
             case .success(let url):
-                self?.lastSavedPDFURL = url
-                self?.showToast("已另存 PDF「\(url.lastPathComponent)」")
+                self.lastSavedPDFURL = url
+                self.hasSavedCurrentState = true
+                self.showToast("已另存 PDF「\(url.lastPathComponent)」")
             case .failure(let err):
-                self?.showToast("另存失败：\(err.localizedDescription)")
+                self.showToast("另存失败：\(err.localizedDescription)")
             case .none:
                 break
             }
         }
     }
 
-    /// 蓝色「保存 PDF」按钮：若已有上次保存路径或当前源文件夹，直接保存至目标位置；否则弹出保存面板
-    func savePDFDirect() {
-        if let existing = lastSavedPDFURL {
-            writePDFDirectly(to: existing)
-            return
-        }
-        if let dir = currentFolderURL {
-            let fm = FileManager.default
-            var dest = dir.appendingPathComponent("\(suggestedDocumentName).pdf")
-            if fm.fileExists(atPath: dest.path) {
-                var idx = 2
-                while fm.fileExists(atPath: dest.path) {
-                    dest = dir.appendingPathComponent("\(suggestedDocumentName)-\(idx).pdf")
-                    idx += 1
+    func printCurrentPDFDocument() {
+        commitInlineTextIfNeeded()
+        guard !isExporting else { return }
+        let pagesSnapshot = pages
+        let compressionSnapshot = compressionSpec
+        let jobTitle = suggestedDocumentName
+        isExporting = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let data = PDFStudioExporter.renderPDFData(pages: pagesSnapshot, compression: compressionSnapshot)
+            await MainActor.run {
+                guard let self else { return }
+                self.isExporting = false
+                guard let data, PDFStudioExporter.presentPrintPanel(pdfData: data, pages: pagesSnapshot, jobTitle: jobTitle) else {
+                    self.showToast("无法启动打印任务")
+                    return
                 }
             }
-            writePDFDirectly(to: dest)
-            return
-        }
-        saveAsPDFWithPanel()
-    }
-
-    private func writePDFDirectly(to url: URL) {
-        guard let data = PDFStudioExporter.renderPDFData(pages: pages, compression: compressionSpec) else {
-            showToast("生成 PDF 数据失败")
-            return
-        }
-        do {
-            try data.write(to: url, options: .atomic)
-            lastSavedPDFURL = url
-            showToast("已保存 PDF「\(url.lastPathComponent)」")
-        } catch {
-            showToast("保存失败：\(error.localizedDescription)")
-        }
-    }
-
-    func printCurrentPDFDocument() {
-        let ok = PDFStudioExporter.printPages(pages, compression: compressionSpec, jobTitle: suggestedDocumentName)
-        if !ok {
-            showToast("无法启动打印任务")
         }
     }
 
     // MARK: - 几何与加载工具
+
+    nonisolated static func fittedSingleItemFrame(
+        for item: PDFPlacedImageItem,
+        on page: PDFStudioPage
+    ) -> CGRect {
+        let imgAspect = max(0.05, item.effectiveAspectRatio)
+        if page.sizePreset == .fitImage && page.marginPt <= 0.001 {
+            let pageAspect = page.pageAspectRatio
+            if abs(pageAspect - imgAspect) / imgAspect < 0.01 {
+                return CGRect(x: 0, y: 0, width: 1, height: 1)
+            }
+        }
+        return fittedNormalizedFrame(
+            imageAspect: imgAspect,
+            pageSize: page.pageSizePoints,
+            marginPt: page.marginPt
+        )
+    }
 
     nonisolated static func fittedNormalizedFrame(
         imageAspect: CGFloat,
@@ -2233,7 +2296,7 @@ final class PDFStudioState: ObservableObject, PictureAdjustmentHost {
         )
     }
 
-    static func loadCGImage(from url: URL) -> CGImage? {
+    nonisolated static func loadCGImage(from url: URL) -> CGImage? {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -2299,11 +2362,7 @@ enum PDFStudioExporter {
 
         var initialBox = CGRect(origin: .zero, size: pages[0].pageSizePoints)
         let auxiliaryInfo: CFDictionary? = stripMetadata
-            ? ([
-                kCGPDFContextCreator: "",
-                kCGPDFContextAuthor: "",
-                kCGPDFContextTitle: ""
-            ] as CFDictionary)
+            ? nil
             : ([
                 kCGPDFContextCreator: "Plane PDF Studio",
                 kCGPDFContextTitle: pages.first?.items.first?.title ?? "Plane PDF"
@@ -2338,7 +2397,8 @@ enum PDFStudioExporter {
                     item.renderedCGImage,
                     drawSizePoints: CGSize(width: drawW, height: drawH),
                     dpiCap: dpiCap,
-                    jpegQuality: jpegQuality
+                    jpegQuality: jpegQuality,
+                    stripMetadata: stripMetadata
                 )
                 ctx.draw(prepared, in: drawRect)
             }
@@ -2414,15 +2474,103 @@ enum PDFStudioExporter {
         return ctx.makeImage()
     }
 
+    private static func imageHasNonOpaqueAlpha(_ image: CGImage) -> Bool {
+        let alphaInfo = image.alphaInfo
+        switch alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return false
+        case .alphaOnly:
+            return true
+        case .first, .last, .premultipliedFirst, .premultipliedLast:
+            break
+        @unknown default:
+            return true
+        }
+
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0 else { return false }
+
+        let isFloat = image.bitmapInfo.contains(.floatComponents)
+        if image.bitsPerComponent == 8,
+           image.bitsPerPixel == 32,
+           !isFloat,
+           let cfData = image.dataProvider?.data,
+           let basePtr = CFDataGetBytePtr(cfData) {
+            let bytesPerRow = image.bytesPerRow
+            let totalBytes = CFDataGetLength(cfData)
+            if totalBytes >= bytesPerRow * h && bytesPerRow >= w * 4 {
+                let isLittle = image.bitmapInfo.contains(.byteOrder32Little)
+                let alphaOffset: Int
+                switch alphaInfo {
+                case .premultipliedLast, .last:
+                    alphaOffset = isLittle ? 0 : 3
+                case .premultipliedFirst, .first:
+                    alphaOffset = isLittle ? 3 : 0
+                default:
+                    alphaOffset = 3
+                }
+                let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
+                for (cx, cy) in corners {
+                    if basePtr[cy * bytesPerRow + cx * 4 + alphaOffset] < 255 {
+                        return true
+                    }
+                }
+                let step = (w * h > 4_000_000) ? 2 : 1
+                var y = 0
+                while y < h {
+                    let row = basePtr.advanced(by: y * bytesPerRow)
+                    var x = 0
+                    while x < w {
+                        if row[x * 4 + alphaOffset] < 255 {
+                            return true
+                        }
+                        x += step
+                    }
+                    y += step
+                }
+                return false
+            }
+        }
+
+        let probeW = min(w, 256)
+        let probeH = min(h, 256)
+        var buffer = [UInt8](repeating: 255, count: probeW * probeH * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &buffer,
+            width: probeW,
+            height: probeH,
+            bitsPerComponent: 8,
+            bytesPerRow: probeW * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return true
+        }
+        ctx.clear(CGRect(x: 0, y: 0, width: probeW, height: probeH))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: probeW, height: probeH))
+        var idx = 3
+        while idx < buffer.count {
+            if buffer[idx] < 255 {
+                return true
+            }
+            idx += 4
+        }
+        return false
+    }
+
     private static func prepareImageForPDF(
         _ image: CGImage,
         drawSizePoints: CGSize,
         dpiCap: CGFloat?,
-        jpegQuality: Double?
+        jpegQuality: Double?,
+        stripMetadata: Bool = false
     ) -> CGImage {
         var working = image
+        let hasTransparency = imageHasNonOpaqueAlpha(image)
 
-        // 1. 若设定了 DPI 上限，按实际排布物理尺寸进行高质量降采样
+        // 1. 若设定了 DPI 上限，按实际排布物理尺寸进行高质量降采样（不透明图保持 noneSkipLast，确保后续可进行 JPEG 压缩）
         if let dpi = dpiCap {
             let targetW = max(32, Int((drawSizePoints.width / 72.0 * dpi).rounded()))
             let targetH = max(32, Int((drawSizePoints.height / 72.0 * dpi).rounded()))
@@ -2431,12 +2579,24 @@ enum PDFStudioExporter {
                                 CGFloat(targetH) / CGFloat(max(1, working.height)))
                 let nw = max(16, Int((CGFloat(working.width) * scale).rounded()))
                 let nh = max(16, Int((CGFloat(working.height) * scale).rounded()))
-                let cs = working.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+                let cs: CGColorSpace = {
+                    if let existing = working.colorSpace, existing.model == .rgb {
+                        return existing
+                    }
+                    return CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+                }()
+                let alphaRaw = hasTransparency
+                    ? CGImageAlphaInfo.premultipliedLast.rawValue
+                    : CGImageAlphaInfo.noneSkipLast.rawValue
                 if let ctx = CGContext(
                     data: nil, width: nw, height: nh, bitsPerComponent: 8, bytesPerRow: 0,
-                    space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    space: cs, bitmapInfo: alphaRaw
                 ) {
                     ctx.interpolationQuality = .high
+                    if !hasTransparency {
+                        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                        ctx.fill(CGRect(x: 0, y: 0, width: nw, height: nh))
+                    }
                     ctx.draw(working, in: CGRect(x: 0, y: 0, width: nw, height: nh))
                     if let resized = ctx.makeImage() {
                         working = resized
@@ -2445,23 +2605,53 @@ enum PDFStudioExporter {
             }
         }
 
-        // 2. 若启用有损压缩画质，重编码为 JPEG 嵌入 PDF 流（若图片本身无透明通道）
-        if let q = jpegQuality {
-            let hasAlpha: Bool = {
-                switch working.alphaInfo {
-                case .first, .last, .premultipliedFirst, .premultipliedLast: return true
-                default: return false
-                }
-            }()
-            if !hasAlpha {
-                let data = NSMutableData()
-                if let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) {
-                    CGImageDestinationAddImage(dest, working, [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary)
-                    if CGImageDestinationFinalize(dest),
-                       let provider = CGDataProvider(data: data as CFData),
-                       let jpegCG = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) {
-                        working = jpegCG
+        // 2. 若启用有损压缩画质，重编码为 JPEG 嵌入 PDF 流（仅对无真实透明像素的图像生效）
+        if let q = jpegQuality, !hasTransparency {
+            let imageToEncode: CGImage
+            switch working.alphaInfo {
+            case .none, .noneSkipFirst, .noneSkipLast:
+                imageToEncode = working
+            default:
+                let cs: CGColorSpace = {
+                    if let existing = working.colorSpace, existing.model == .rgb {
+                        return existing
                     }
+                    return CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+                }()
+                if let ctx = CGContext(
+                    data: nil,
+                    width: working.width,
+                    height: working.height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                ) {
+                    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                    ctx.fill(CGRect(x: 0, y: 0, width: working.width, height: working.height))
+                    ctx.draw(working, in: CGRect(x: 0, y: 0, width: working.width, height: working.height))
+                    imageToEncode = ctx.makeImage() ?? working
+                } else {
+                    imageToEncode = working
+                }
+            }
+
+            let data = NSMutableData()
+            if let dest = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) {
+                var props: [CFString: Any] = [
+                    kCGImageDestinationLossyCompressionQuality: q
+                ]
+                if stripMetadata {
+                    props[kCGImagePropertyExifDictionary] = [:] as CFDictionary
+                    props[kCGImagePropertyGPSDictionary] = [:] as CFDictionary
+                    props[kCGImagePropertyTIFFDictionary] = [:] as CFDictionary
+                    props[kCGImagePropertyIPTCDictionary] = [:] as CFDictionary
+                }
+                CGImageDestinationAddImage(dest, imageToEncode, props as CFDictionary)
+                if CGImageDestinationFinalize(dest),
+                   let provider = CGDataProvider(data: data as CFData),
+                   let jpegCG = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) {
+                    working = jpegCG
                 }
             }
         }
@@ -2476,14 +2666,10 @@ enum PDFStudioExporter {
         marginPt: CGFloat,
         to url: URL
     ) throws {
-        var page = PDFStudioPage(sizePreset: preset, orientation: orientation, marginPt: marginPt, items: [], annotations: [])
-        var item = PDFPlacedImageItem(title: url.lastPathComponent, originalCGImage: cgImage)
-        item.normalizedFrame = PDFStudioState.fittedNormalizedFrame(
-            imageAspect: item.effectiveAspectRatio,
-            pageSize: page.pageSizePoints,
-            marginPt: preset == .fitImage ? 0 : marginPt
-        )
-        page.items = [item]
+        let effectiveMargin: CGFloat = (preset == .fitImage) ? 0 : marginPt
+        let item = PDFPlacedImageItem(title: url.lastPathComponent, originalCGImage: cgImage)
+        var page = PDFStudioPage(sizePreset: preset, orientation: orientation, marginPt: effectiveMargin, items: [item], annotations: [])
+        page.items[0].normalizedFrame = PDFStudioState.fittedSingleItemFrame(for: page.items[0], on: page)
         guard let data = renderPDFData(pages: [page]) else {
             throw NSError(domain: "Plane.PDFExport", code: -1, userInfo: [NSLocalizedDescriptionKey: "生成 PDF 数据失败"])
         }
@@ -2496,6 +2682,7 @@ enum PDFStudioExporter {
         compression: PDFExportCompressionSpec = PDFExportCompressionSpec(),
         suggestedName: String,
         initialDirectory: URL? = nil,
+        onBeginExport: (() -> Void)? = nil,
         completion: @escaping (Result<URL, Error>?) -> Void
     ) {
         let panel = NSSavePanel()
@@ -2512,15 +2699,26 @@ enum PDFStudioExporter {
                 completion(nil)
                 return
             }
-            guard let data = renderPDFData(pages: pages, compression: compression) else {
-                completion(.failure(NSError(domain: "Plane.PDFExport", code: -2, userInfo: [NSLocalizedDescriptionKey: "生成 PDF 失败"])))
-                return
-            }
-            do {
-                try data.write(to: url, options: .atomic)
-                completion(.success(url))
-            } catch {
-                completion(.failure(error))
+            onBeginExport?()
+            let pagesSnapshot = pages
+            let compressionSnapshot = compression
+            Task.detached(priority: .userInitiated) {
+                guard let data = renderPDFData(pages: pagesSnapshot, compression: compressionSnapshot) else {
+                    await MainActor.run {
+                        completion(.failure(NSError(domain: "Plane.PDFExport", code: -2, userInfo: [NSLocalizedDescriptionKey: "生成 PDF 失败"])))
+                    }
+                    return
+                }
+                do {
+                    try data.write(to: url, options: .atomic)
+                    await MainActor.run {
+                        completion(.success(url))
+                    }
+                } catch {
+                    await MainActor.run {
+                        completion(.failure(error))
+                    }
+                }
             }
         }
 
@@ -2533,13 +2731,12 @@ enum PDFStudioExporter {
 
     @MainActor
     @discardableResult
-    static func printPages(
-        _ pages: [PDFStudioPage],
-        compression: PDFExportCompressionSpec = PDFExportCompressionSpec(),
+    static func presentPrintPanel(
+        pdfData: Data,
+        pages: [PDFStudioPage],
         jobTitle: String
     ) -> Bool {
-        guard let data = renderPDFData(pages: pages, compression: compression),
-              let pdfDoc = PDFDocument(data: data) else {
+        guard let pdfDoc = PDFDocument(data: pdfData) else {
             return false
         }
         let printInfo = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
@@ -2571,5 +2768,18 @@ enum PDFStudioExporter {
             op.run()
         }
         return true
+    }
+
+    @MainActor
+    @discardableResult
+    static func printPages(
+        _ pages: [PDFStudioPage],
+        compression: PDFExportCompressionSpec = PDFExportCompressionSpec(),
+        jobTitle: String
+    ) -> Bool {
+        guard let data = renderPDFData(pages: pages, compression: compression) else {
+            return false
+        }
+        return presentPrintPanel(pdfData: data, pages: pages, jobTitle: jobTitle)
     }
 }

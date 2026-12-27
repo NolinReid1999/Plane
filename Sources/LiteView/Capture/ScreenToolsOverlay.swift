@@ -41,6 +41,8 @@ final class ScreenToolsCoordinator {
                     includeOwnApp: prefs.includeOwnAppInCapture
                 )
                 guard self.isActive else { return }
+                let mouseLoc = NSEvent.mouseLocation
+                var focusedPanel: ScreenToolOverlayPanel?
                 for screen in NSScreen.screens {
                     guard let did = screen.cgDisplayID, let snap = snapshots[did] else { continue }
                     let panel = ScreenToolOverlayPanel(
@@ -58,9 +60,13 @@ final class ScreenToolsCoordinator {
                         }
                     )
                     self.panels.append(panel)
-                    panel.makeKeyAndOrderFront(nil)
+                    panel.orderFrontRegardless()
+                    if screen.frame.contains(mouseLoc) {
+                        focusedPanel = panel
+                    }
                 }
                 NSApp.activate(ignoringOtherApps: true)
+                (focusedPanel ?? self.panels.first)?.makeKeyAndOrderFront(nil)
             } catch {
                 self.cancel()
                 onError(error)
@@ -170,6 +176,12 @@ private final class ScreenToolOverlayView: NSView {
         self.onCancel = onCancel
         super.init(frame: frame)
         wantsLayer = true
+        let mouseScreen = NSEvent.mouseLocation
+        let localMouse = CGPoint(
+            x: max(0, min(frame.width, mouseScreen.x - snapshot.screenFrameAppKit.minX)),
+            y: max(0, min(frame.height, mouseScreen.y - snapshot.screenFrameAppKit.minY))
+        )
+        self.mousePt = localMouse
         rasterizePixels()
     }
 
@@ -203,7 +215,8 @@ private final class ScreenToolOverlayView: NSView {
         pxHeight = cg.height
         guard pxWidth > 0, pxHeight > 0 else { return }
         bytes = [UInt8](repeating: 0, count: pxWidth * pxHeight * 4)
-        let cs = cg.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        // 统一转换至 sRGB 色彩空间，保证 HEX / RGB / HSL 取色读数与色块展示完全一致
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         bytes.withUnsafeMutableBytes { buf in
             guard let ptr = buf.baseAddress,
@@ -356,21 +369,34 @@ private final class ScreenToolOverlayView: NSView {
         ctx.addPath(CGPath(roundedRect: card, cornerWidth: 14, cornerHeight: 14, transform: nil))
         ctx.clip()
 
-        let radiusPx = max(4, (size * 0.5) / zoom)
-        let crop = CGRect(
-            x: CGFloat(px) - radiusPx,
-            y: CGFloat(py) - radiusPx,
-            width: radiusPx * 2,
-            height: radiusPx * 2
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fill(previewRect)
+
+        let radiusInt = max(4, Int(((size * 0.5) / zoom).rounded()))
+        let gridSpan = CGFloat(radiusInt * 2 + 1)
+        let wantedCrop = CGRect(
+            x: CGFloat(px - radiusInt),
+            y: CGFloat(py - radiusInt),
+            width: gridSpan,
+            height: gridSpan
         )
-        if let zoomed = snapshot.image.cropping(to: crop.integral) {
+        let imageBounds = CGRect(x: 0, y: 0, width: snapshot.image.width, height: snapshot.image.height)
+        let validCrop = wantedCrop.intersection(imageBounds)
+        if !validCrop.isEmpty, let zoomed = snapshot.image.cropping(to: validCrop) {
+            let scaleX = previewRect.width / gridSpan
+            let scaleY = previewRect.height / gridSpan
+            let destX = previewRect.minX + (validCrop.minX - wantedCrop.minX) * scaleX
+            let destW = validCrop.width * scaleX
+            let offsetFromTop = (validCrop.minY - wantedCrop.minY) * scaleY
+            let destH = validCrop.height * scaleY
+            let destY = previewRect.maxY - offsetFromTop - destH
             ctx.saveGState()
             ctx.interpolationQuality = .none
-            ctx.draw(zoomed, in: previewRect)
+            ctx.draw(zoomed, in: CGRect(x: destX, y: destY, width: destW, height: destH))
             ctx.restoreGState()
         }
 
-        let cell = size / max(1, radiusPx * 2)
+        let cell = size / gridSpan
         let reticle = CGRect(
             x: previewRect.midX - cell * 0.5,
             y: previewRect.midY - cell * 0.5,
@@ -388,7 +414,7 @@ private final class ScreenToolOverlayView: NSView {
         ctx.fill(CGRect(x: lx, y: ly, width: size, height: infoH))
 
         let swatch = CGRect(x: lx + 10, y: ly + 15, width: 16, height: 16)
-        ctx.setFillColor(NSColor(red: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: 1).cgColor)
+        ctx.setFillColor(NSColor(srgbRed: CGFloat(c.r) / 255, green: CGFloat(c.g) / 255, blue: CGFloat(c.b) / 255, alpha: 1).cgColor)
         ctx.addPath(CGPath(roundedRect: swatch, cornerWidth: 4, cornerHeight: 4, transform: nil))
         ctx.fillPath()
 

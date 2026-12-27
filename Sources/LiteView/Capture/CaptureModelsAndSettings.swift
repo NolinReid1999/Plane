@@ -1567,26 +1567,45 @@ final class CapturePreferences: ObservableObject {
 
     // MARK: - Extended Snapzy-aligned General / Capture / MenuBar / Advanced Settings
 
+    @Published private(set) var launchAtLoginRequiresApproval: Bool = false
+    @Published private(set) var launchAtLoginLastError: String? = nil
+    private var isSyncingLaunchAtLogin = false
+
     @Published var launchAtLogin: Bool {
         didSet {
-            guard oldValue != launchAtLogin else { return }
+            guard !isSyncingLaunchAtLogin, oldValue != launchAtLogin else { return }
             if #available(macOS 13.0, *) {
+                launchAtLoginLastError = nil
                 do {
+                    let current = SMAppService.mainApp.status
                     if launchAtLogin {
-                        if SMAppService.mainApp.status != .enabled {
+                        if current != .enabled {
                             try SMAppService.mainApp.register()
                         }
                     } else {
-                        if SMAppService.mainApp.status == .enabled {
+                        if current == .enabled || current == .requiresApproval {
                             try SMAppService.mainApp.unregister()
                         }
                     }
-                    UserDefaults.standard.set(launchAtLogin, forKey: Keys.launchAtLogin)
+                    let updated = SMAppService.mainApp.status
+                    launchAtLoginRequiresApproval = (updated == .requiresApproval)
+                    let effective = (updated == .enabled || updated == .requiresApproval)
+                    if launchAtLogin != effective {
+                        isSyncingLaunchAtLogin = true
+                        launchAtLogin = effective
+                        isSyncingLaunchAtLogin = false
+                    }
+                    UserDefaults.standard.set(effective, forKey: Keys.launchAtLogin)
                 } catch {
                     print("Plane: SMAppService toggle error: \(error)")
-                    let actual = (SMAppService.mainApp.status == .enabled)
+                    launchAtLoginLastError = error.localizedDescription
+                    let updated = SMAppService.mainApp.status
+                    launchAtLoginRequiresApproval = (updated == .requiresApproval)
+                    let actual = (updated == .enabled || updated == .requiresApproval)
                     if launchAtLogin != actual {
+                        isSyncingLaunchAtLogin = true
                         launchAtLogin = actual
+                        isSyncingLaunchAtLogin = false
                     }
                     UserDefaults.standard.set(actual, forKey: Keys.launchAtLogin)
                 }
@@ -1934,9 +1953,12 @@ final class CapturePreferences: ObservableObject {
         globalHotkeysEnabled = d.object(forKey: Keys.globalHotkeysEnabled) as? Bool ?? true
 
         if #available(macOS 13.0, *) {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
+            let status = SMAppService.mainApp.status
+            launchAtLogin = (status == .enabled || status == .requiresApproval)
+            launchAtLoginRequiresApproval = (status == .requiresApproval)
         } else {
             launchAtLogin = d.object(forKey: Keys.launchAtLogin) as? Bool ?? false
+            launchAtLoginRequiresApproval = false
         }
         showMenuBarIcon = d.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
         appAppearanceMode = d.string(forKey: Keys.appAppearanceMode) ?? "system"
@@ -2131,6 +2153,32 @@ final class CapturePreferences: ObservableObject {
         try data.write(to: url, options: .atomic)
     }
 
+    static let preferencesDidReloadNotification = Notification.Name("LiteView.CapturePreferencesDidReload")
+
+    private static let machineSpecificConfigKeys: Set<String> = [
+        "LiteView.captureHistoryURLs",
+        Keys.exportDirectoryPath,
+        Keys.lastAreaRect,
+        Keys.lastRecordingAreaRect,
+        Keys.captureHistorySourceFolderPaths,
+        Keys.recordingHoverBarFrameOrigin,
+        Keys.recordingCameraDeviceID,
+        Keys.recordingMicrophoneDeviceID
+    ]
+
+    private static func isValidImportedPlistValue(_ value: Any) -> Bool {
+        switch value {
+        case is Bool, is Int, is Double, is Float, is String, is Data, is Date:
+            return true
+        case let arr as [Any]:
+            return arr.allSatisfy { isValidImportedPlistValue($0) }
+        case let dict as [String: Any]:
+            return dict.values.allSatisfy { isValidImportedPlistValue($0) }
+        default:
+            return false
+        }
+    }
+
     func importConfiguration(from url: URL) throws {
         let data = try Data(contentsOf: url)
         guard let plist = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
@@ -2138,8 +2186,169 @@ final class CapturePreferences: ObservableObject {
         }
         let d = UserDefaults.standard
         for (k, v) in plist where k.hasPrefix("LiteView.") {
+            guard !Self.machineSpecificConfigKeys.contains(k) else { continue }
+            guard Self.isValidImportedPlistValue(v) else { continue }
             d.set(v, forKey: k)
         }
+        reloadFromUserDefaults()
+        NotificationCenter.default.post(name: Self.preferencesDidReloadNotification, object: self)
+    }
+
+    func reloadFromUserDefaults() {
+        let d = UserDefaults.standard
+
+        imageFormat = CaptureImageFormat(rawValue: d.string(forKey: Keys.imageFormat) ?? "") ?? .png
+        jpegQuality = (d.object(forKey: Keys.jpegQuality) as? Double).map { min(max($0, 0.5), 1.0) } ?? 0.92
+        clipboardPolicy = ClipboardCopyPolicy(rawValue: d.string(forKey: Keys.clipboardPolicy) ?? "") ?? .fileAndImage
+        screenshotFileNameTemplate = d.string(forKey: Keys.screenshotFileNameTemplate) ?? CaptureOutputKind.screenshot.defaultTemplate
+        recordingFileNameTemplate = d.string(forKey: Keys.recordingFileNameTemplate) ?? CaptureOutputKind.recording.defaultTemplate
+
+        freezeScreenOnArea = d.object(forKey: Keys.freezeScreenOnArea) as? Bool ?? true
+        showSelectionAreaOverlay = d.object(forKey: Keys.showSelectionAreaOverlay) as? Bool ?? true
+        areaWindowHighlightStyle = AreaWindowHighlightStyle(rawValue: d.string(forKey: Keys.areaWindowHighlightStyle) ?? "") ?? .borderOnly
+        includeWindowShadow = d.object(forKey: Keys.includeWindowShadow) as? Bool ?? true
+        showCursorInScreenshot = d.object(forKey: Keys.showCursorInScreenshot) as? Bool ?? false
+        includeOwnAppInCapture = d.object(forKey: Keys.includeOwnAppInCapture) as? Bool ?? false
+        includePinnedWindowsInCapture = d.object(forKey: Keys.includePinnedWindowsInCapture) as? Bool ?? true
+        playCaptureSound = d.object(forKey: Keys.playSound) as? Bool ?? true
+        delaySeconds = d.object(forKey: Keys.delaySeconds) as? Int ?? 3
+        scrollingCaptureShowHints = d.object(forKey: Keys.scrollingCaptureShowHints) as? Bool ?? true
+        showMagnifierByDefault = d.object(forKey: Keys.showMagnifierByDefault) as? Bool ?? false
+        reverseMagnifierZoomDirection = d.object(forKey: Keys.reverseMagnifierZoomDirection) as? Bool ?? false
+        showMagnifierColorPanel = d.object(forKey: Keys.showMagnifierColorPanel) as? Bool ?? false
+        magnifierSize = MagnifierSizeOption(rawValue: d.string(forKey: Keys.magnifierSize) ?? "") ?? .defaultValue
+        colorPickerFormat = ColorPickerFormat(rawValue: d.string(forKey: Keys.colorPickerFormat) ?? "") ?? .hex
+        screenRulerUnit = ScreenRulerUnit(rawValue: d.string(forKey: Keys.screenRulerUnit) ?? "") ?? .points
+        screenRulerEdgeTolerance = (d.object(forKey: Keys.screenRulerEdgeTolerance) as? Int).map { min(max($0, 1), 24) } ?? 6
+
+        quickAccessEnabled = d.object(forKey: Keys.quickAccessEnabled) as? Bool ?? true
+        quickAccessPosition = QuickAccessPosition(rawValue: d.string(forKey: Keys.quickAccessPosition) ?? "") ?? .bottomRight
+        quickAccessOverlayScale = (d.object(forKey: Keys.quickAccessOverlayScale) as? Double).map { min(max($0, 0.75), 1.35) } ?? 0.9
+        quickAccessAutoDismissEnabled = d.object(forKey: Keys.quickAccessAutoDismissEnabled) as? Bool ?? true
+        quickAccessAutoDismissDelay = (d.object(forKey: Keys.quickAccessAutoDismissDelay) as? Double).map { min(max($0, 3.0), 30.0) } ?? 8.0
+        quickAccessPauseOnHover = d.object(forKey: Keys.quickAccessPauseOnHover) as? Bool ?? true
+        quickAccessDragDropEnabled = d.object(forKey: Keys.quickAccessDragDropEnabled) as? Bool ?? true
+        quickAccessOpenInFinderAfterSave = d.object(forKey: Keys.quickAccessOpenInFinderAfterSave) as? Bool ?? false
+        quickAccessPinZoomMode = QuickAccessPinZoomMode(rawValue: d.string(forKey: Keys.quickAccessPinZoomMode) ?? "") ?? .windowFollowsImage
+        quickAccessHideWhenMainOpen = d.object(forKey: Keys.quickAccessHideWhenMainOpen) as? Bool ?? false
+        quickAccessTwoFingerSwipeDismiss = d.object(forKey: Keys.quickAccessTwoFingerSwipeDismiss) as? Bool ?? true
+        quickAccessAnimationStyle = d.string(forKey: Keys.quickAccessAnimationStyle) ?? "slide"
+        if let savedActions = d.stringArray(forKey: Keys.quickAccessEnabledActions) {
+            quickAccessEnabledActions = Set(savedActions)
+        }
+        if let savedOrder = d.stringArray(forKey: Keys.quickAccessActionOrder) {
+            var sanitized = savedOrder.filter { QuickAccessActionKind(rawValue: $0) != nil }
+            for id in QuickAccessActionKind.defaultOrder where !sanitized.contains(id) {
+                sanitized.append(id)
+            }
+            quickAccessActionOrder = sanitized
+        }
+        quickAccessHideButtonLabels = d.object(forKey: Keys.quickAccessHideButtonLabels) as? Bool ?? false
+        if let savedPinActions = d.stringArray(forKey: Keys.pinnedWindowEnabledActions) {
+            pinnedWindowEnabledActions = Set(savedPinActions)
+        }
+        if let savedPinOrder = d.stringArray(forKey: Keys.pinnedWindowActionOrder) {
+            var sanitized = savedPinOrder.filter { PinnedWindowActionKind(rawValue: $0) != nil }
+            for id in PinnedWindowActionKind.defaultOrder where !sanitized.contains(id) {
+                sanitized.append(id)
+            }
+            pinnedWindowActionOrder = sanitized
+        }
+
+        recordingFormat = RecordingContainerFormat(rawValue: d.string(forKey: Keys.recordingFormat) ?? "") ?? .mov
+        recordingQuality = RecordingQualityPreset(rawValue: d.string(forKey: Keys.recordingQuality) ?? "") ?? .high
+        recordingMaxResolution = RecordingMaxResolution(rawValue: d.string(forKey: Keys.recordingMaxResolution) ?? "") ?? .auto
+        let savedFPS = d.integer(forKey: Keys.recordingFPS)
+        recordingFPS = savedFPS == 60 ? 60 : 30
+        recordingCountdownSeconds = d.object(forKey: Keys.recordingCountdownSeconds) as? Int ?? 3
+        recordingSystemAudio = d.object(forKey: Keys.recordingSystemAudio) as? Bool ?? true
+        recordingMicrophone = d.object(forKey: Keys.recordingMicrophone) as? Bool ?? false
+        recordingShowCursor = d.object(forKey: Keys.recordingShowCursor) as? Bool ?? true
+        recordingRememberLastArea = d.object(forKey: Keys.recordingRememberLastArea) as? Bool ?? true
+        recordingShowTimeOnMenuBar = d.object(forKey: Keys.recordingShowTimeOnMenuBar) as? Bool ?? true
+        recordingHighlightClicks = d.object(forKey: Keys.recordingHighlightClicks) as? Bool ?? true
+        if let data = d.data(forKey: Keys.mouseHighlightSettings),
+           let decoded = try? JSONDecoder().decode(MouseHighlightSettings.self, from: data) {
+            mouseHighlight = decoded
+        }
+        recordingShowKeystrokes = d.object(forKey: Keys.recordingShowKeystrokes) as? Bool ?? false
+        keystrokeFontSize = (d.object(forKey: Keys.keystrokeFontSize) as? Double).map { min(max($0, 12), 32) } ?? 16
+        keystrokePosition = KeystrokeOverlayPosition(rawValue: d.string(forKey: Keys.keystrokePosition) ?? "") ?? .bottomCenter
+        keystrokeDisplayDuration = (d.object(forKey: Keys.keystrokeDisplayDuration) as? Double).map { min(max($0, 0.5), 5.0) } ?? 1.5
+        recordingCameraOverlay = d.object(forKey: Keys.recordingCameraOverlay) as? Bool ?? false
+        recordingCameraShape = RecordingCameraShape.fromStored(d.string(forKey: Keys.recordingCameraShape))
+        recordingCameraSize = RecordingCameraSize(rawValue: d.string(forKey: Keys.recordingCameraSize) ?? "") ?? .medium
+        recordingCameraMirrored = d.object(forKey: Keys.recordingCameraMirrored) as? Bool ?? false
+        recordingOutputMode = RecordingOutputMode(rawValue: d.string(forKey: Keys.recordingOutputMode) ?? "") ?? .video
+        recordingStudioMode = d.object(forKey: Keys.recordingStudioMode) as? Bool ?? false
+        recordingDimNonSelectedArea = d.object(forKey: Keys.recordingDimNonSelectedArea) as? Bool ?? true
+        recordingHoverBarVisible = d.object(forKey: Keys.recordingHoverBarVisible) as? Bool ?? true
+
+        screenshotAnnotateShowQuickAccessOnDone = d.object(forKey: Keys.screenshotAnnotateShowQuickAccessOnDone) as? Bool ?? true
+        screenshotAnnotateCopyOnDone = d.object(forKey: Keys.screenshotAnnotateCopyOnDone) as? Bool ?? true
+        globalHotkeysEnabled = d.object(forKey: Keys.globalHotkeysEnabled) as? Bool ?? true
+
+        showMenuBarIcon = d.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
+        appAppearanceMode = d.string(forKey: Keys.appAppearanceMode) ?? "system"
+        updateChannel = d.string(forKey: Keys.updateChannel) ?? "stable"
+        autoCheckUpdates = d.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
+        autoDownloadUpdates = d.object(forKey: Keys.autoDownloadUpdates) as? Bool ?? true
+        includeOwnAppInRecording = d.object(forKey: Keys.includeOwnAppInRecording) as? Bool ?? false
+        hideDesktopIcons = d.object(forKey: Keys.hideDesktopIcons) as? Bool ?? false
+        hideDesktopWidgets = d.object(forKey: Keys.hideDesktopWidgets) as? Bool ?? false
+        autoDetectWindowUnderCursor = d.object(forKey: Keys.autoDetectWindowUnderCursor) as? Bool ?? true
+        autoDetectElementUnderCursor = d.object(forKey: Keys.autoDetectElementUnderCursor) as? Bool ?? false
+        livePassthrough = d.object(forKey: Keys.livePassthrough) as? Bool ?? false
+        backgroundCutoutAutoCrop = d.object(forKey: Keys.backgroundCutoutAutoCrop) as? Bool ?? true
+        ocrSuccessNotification = d.object(forKey: Keys.ocrSuccessNotification) as? Bool ?? true
+        ocrLinkDetection = d.object(forKey: Keys.ocrLinkDetection) as? Bool ?? true
+        organizeByMonthSubfolder = d.object(forKey: Keys.organizeByMonthSubfolder) as? Bool ?? true
+
+        menuBarIconSymbol = d.string(forKey: Keys.menuBarIconSymbol) ?? LiteViewBrandIcon.customMenuBarIconID
+        menuBarShowMainEntry = d.object(forKey: Keys.menuBarShowMainEntry) as? Bool ?? true
+        menuBarShowScreenshotGroup = d.object(forKey: Keys.menuBarShowScreenshotGroup) as? Bool ?? true
+        menuBarShowRecordingGroup = d.object(forKey: Keys.menuBarShowRecordingGroup) as? Bool ?? true
+        menuBarShowToolsRow = d.object(forKey: Keys.menuBarShowToolsRow) as? Bool ?? true
+        menuBarShowRecentHistory = d.object(forKey: Keys.menuBarShowRecentHistory) as? Bool ?? true
+        menuBarCompactHistoryInBottomBar = d.object(forKey: Keys.menuBarCompactHistoryInBottomBar) as? Bool ?? false
+        menuBarShowQuickPrefs = d.object(forKey: Keys.menuBarShowQuickPrefs) as? Bool ?? true
+        menuBarShowHistoryEntryButton = d.object(forKey: Keys.menuBarShowHistoryEntryButton) as? Bool ?? true
+        if let savedMenuBarActions = d.stringArray(forKey: Keys.menuBarIndependentEnabledActions) {
+            menuBarIndependentEnabledActions = Set(savedMenuBarActions)
+        }
+        if let savedMenuBarOrder = d.stringArray(forKey: Keys.menuBarIndependentActionOrder) {
+            var sanitized = savedMenuBarOrder.filter { MenuBarIndependentActionKind(rawValue: $0) != nil }
+            for id in MenuBarIndependentActionKind.defaultOrder where !sanitized.contains(id) {
+                sanitized.append(id)
+            }
+            menuBarIndependentActionOrder = sanitized
+        }
+
+        enableInPlaceScreenshotAnnotation = d.object(forKey: Keys.enableInPlaceScreenshotAnnotation) as? Bool ?? false
+        menuBarToolAreaScreenshot = d.object(forKey: Keys.menuBarToolAreaScreenshot) as? Bool ?? true
+        menuBarToolAnnotatedScreenshot = d.object(forKey: Keys.menuBarToolAnnotatedScreenshot) as? Bool ?? true
+        menuBarToolActiveWindowScreenshot = d.object(forKey: Keys.menuBarToolActiveWindowScreenshot) as? Bool ?? true
+        menuBarToolWindowScreenshot = d.object(forKey: Keys.menuBarToolWindowScreenshot) as? Bool ?? true
+        menuBarToolFullscreenScreenshot = d.object(forKey: Keys.menuBarToolFullscreenScreenshot) as? Bool ?? true
+        menuBarToolTimedScreenshot = d.object(forKey: Keys.menuBarToolTimedScreenshot) as? Bool ?? true
+        menuBarToolScrollingCapture = d.object(forKey: Keys.menuBarToolScrollingCapture) as? Bool ?? true
+        menuBarToolRepeatAreaScreenshot = d.object(forKey: Keys.menuBarToolRepeatAreaScreenshot) as? Bool ?? true
+        menuBarToolOCR = d.object(forKey: Keys.menuBarToolOCR) as? Bool ?? true
+        menuBarToolColorPicker = d.object(forKey: Keys.menuBarToolColorPicker) as? Bool ?? true
+        menuBarToolScreenRuler = d.object(forKey: Keys.menuBarToolScreenRuler) as? Bool ?? true
+        menuBarToolCollage = d.object(forKey: Keys.menuBarToolCollage) as? Bool ?? true
+        menuBarToolAreaRecording = d.object(forKey: Keys.menuBarToolAreaRecording) as? Bool ?? true
+        menuBarToolWindowRecording = d.object(forKey: Keys.menuBarToolWindowRecording) as? Bool ?? true
+        menuBarToolFullscreenRecording = d.object(forKey: Keys.menuBarToolFullscreenRecording) as? Bool ?? true
+
+        urlSchemeEnabled = d.object(forKey: Keys.urlSchemeEnabled) as? Bool ?? true
+        diagnosticsEnabled = d.object(forKey: Keys.diagnosticsEnabled) as? Bool ?? true
+        diagnosticsRetentionDays = (d.object(forKey: Keys.diagnosticsRetentionDays) as? Int).map { min(max($0, 1), 30) } ?? 7
+
+        loadAfterCaptureMatrix()
+        loadHotkeyOverrides()
+        applyAppAppearance()
+        GlobalCaptureHotkeyManager.shared.setEnabled(globalHotkeysEnabled)
     }
 
     func restoreAllCaptureDefaults() {
@@ -2199,6 +2408,7 @@ final class CapturePreferences: ObservableObject {
         recordingCountdownSeconds = 3
         recordingSystemAudio = true
         recordingMicrophone = false
+        recordingMicrophoneDeviceID = RecordingMicrophoneDevice.systemDefaultID
         recordingShowCursor = true
         recordingDimNonSelectedArea = true
         recordingHoverBarVisible = true
@@ -2330,7 +2540,6 @@ final class CapturePreferences: ObservableObject {
         let template = (kind == .recording) ? recordingFileNameTemplate : screenshotFileNameTemplate
         let baseName = CaptureOutputNaming.resolveBaseName(template: template, kind: kind, context: context)
         let fileURL = CaptureOutputNaming.makeUniqueFileURL(in: dir, baseName: baseName, ext: ext)
-        recordCaptureHistoryURL(fileURL)
         return fileURL
     }
 
@@ -2355,9 +2564,16 @@ final class CapturePreferences: ObservableObject {
         panel.prompt = "设为导出目录"
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
+            guard FileManager.default.isWritableFile(atPath: url.path) else {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "目标目录无写入权限"
+                alert.informativeText = "所选文件夹「\(url.lastPathComponent)」不可写入，请选择其他具有写入权限的目录。"
+                alert.addButton(withTitle: "好")
+                alert.runModal()
+                return
+            }
             exportDirectoryURL = url
-            setAfterCapture(.save, for: .screenshot, enabled: true)
-            setAfterCapture(.save, for: .recording, enabled: true)
         }
     }
 
@@ -2774,8 +2990,10 @@ enum SystemScreenshotConflictChecker {
 }
 
 @MainActor
-final class GlobalCaptureHotkeyManager {
+final class GlobalCaptureHotkeyManager: ObservableObject {
     static let shared = GlobalCaptureHotkeyManager()
+
+    @Published private(set) var failedHotkeyActions: Set<GlobalCaptureHotkeyAction> = []
 
     var onTrigger: ((GlobalCaptureHotkeyAction) -> Void)?
 
@@ -2850,7 +3068,15 @@ final class GlobalCaptureHotkeyManager {
             selfPtr,
             &eventHandlerRef
         )
-        guard status == noErr else { return }
+        var failed: Set<GlobalCaptureHotkeyAction> = []
+        guard status == noErr else {
+            let prefs = CapturePreferences.shared
+            for action in GlobalCaptureHotkeyAction.allCases where prefs.isHotkeyEnabled(action) && prefs.effectiveShortcut(for: action) != nil {
+                failed.insert(action)
+            }
+            failedHotkeyActions = failed
+            return
+        }
 
         let prefs = CapturePreferences.shared
         for action in GlobalCaptureHotkeyAction.allCases {
@@ -2868,8 +3094,11 @@ final class GlobalCaptureHotkeyManager {
             )
             if reg == noErr, let ref {
                 hotKeyRefs.append(ref)
+            } else {
+                failed.insert(action)
             }
         }
+        failedHotkeyActions = failed
         isRegistered = true
     }
 
@@ -2882,6 +3111,7 @@ final class GlobalCaptureHotkeyManager {
             RemoveEventHandler(handler)
             eventHandlerRef = nil
         }
+        failedHotkeyActions.removeAll()
         isRegistered = false
     }
 }

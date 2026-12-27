@@ -103,7 +103,14 @@ enum ZoomCalculator {
     }
 
     static func activeSegment(at time: TimeInterval, in segments: [ZoomSegment]) -> ZoomSegment? {
-        segments.filter { $0.isEnabled && $0.contains(time: time) }.last
+        segments
+            .filter { $0.isEnabled && $0.contains(time: time) }
+            .max { a, b in
+                if abs(a.startTime - b.startTime) > 1e-6 {
+                    return a.startTime < b.startTime
+                }
+                return a.id.uuidString < b.id.uuidString
+            }
     }
 }
 
@@ -450,22 +457,44 @@ enum VideoAudioEffectProcessor {
         }
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("liteview-src-audio-\(UUID().uuidString).m4a")
+        var succeeded = false
+        defer {
+            if !succeeded {
+                try? FileManager.default.removeItem(at: outURL)
+            }
+        }
         guard let session = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetAppleM4A) else {
             throw VideoEditorExportError.exportSessionCreationFailed
         }
         session.outputURL = outURL
         session.outputFileType = .m4a
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            session.exportAsynchronously { cont.resume() }
+        try Task.checkCancellation()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                session.exportAsynchronously { cont.resume() }
+            }
+        } onCancel: {
+            session.cancelExport()
+        }
+        if Task.isCancelled || session.status == .cancelled {
+            throw CancellationError()
         }
         guard session.status == .completed else {
             throw VideoEditorExportError.exportFailed(session.error?.localizedDescription ?? "音频提取失败")
         }
+        succeeded = true
         return outURL
     }
 }
 
 // MARK: - 4. AVVideoCompositing 运镜 + 转场 + 调色滤镜 + 画布背景 + 圆角 + 阴影合成器
+
+struct CompositorClipSegment: Sendable {
+    let startTime: TimeInterval
+    let endTime: TimeInterval
+    let trackID: CMPersistentTrackID
+    let preferredTransform: CGAffineTransform
+}
 
 final class ZoomVideoCompositionInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     var timeRange: CMTimeRange
@@ -479,6 +508,8 @@ final class ZoomVideoCompositionInstruction: NSObject, AVVideoCompositionInstruc
     let autoFocusPaths: [UUID: [AutoFocusCameraSample]]
     let trackID: CMPersistentTrackID
     let sourcePreferredTransform: CGAffineTransform
+    let clipSegments: [CompositorClipSegment]
+    let trackTransforms: [CMPersistentTrackID: CGAffineTransform]
     let renderSize: CGSize
     let paddedRenderSize: CGSize
     let transitionDuration: TimeInterval
@@ -505,6 +536,8 @@ final class ZoomVideoCompositionInstruction: NSObject, AVVideoCompositionInstruc
         autoFocusPaths: [UUID: [AutoFocusCameraSample]],
         trackID: CMPersistentTrackID,
         sourcePreferredTransform: CGAffineTransform,
+        clipSegments: [CompositorClipSegment] = [],
+        trackTransforms: [CMPersistentTrackID: CGAffineTransform] = [:],
         renderSize: CGSize,
         paddedRenderSize: CGSize,
         transitionDuration: TimeInterval,
@@ -522,6 +555,8 @@ final class ZoomVideoCompositionInstruction: NSObject, AVVideoCompositionInstruc
         self.autoFocusPaths = autoFocusPaths
         self.trackID = trackID
         self.sourcePreferredTransform = sourcePreferredTransform
+        self.clipSegments = clipSegments
+        self.trackTransforms = trackTransforms.isEmpty ? [trackID: sourcePreferredTransform] : trackTransforms
         self.renderSize = renderSize
         self.paddedRenderSize = paddedRenderSize
         self.transitionDuration = transitionDuration
@@ -532,7 +567,14 @@ final class ZoomVideoCompositionInstruction: NSObject, AVVideoCompositionInstruc
         self.alignment = alignment
         self.colorAdjustments = colorAdjustments
         self.filterSettings = filterSettings
-        self.requiredSourceTrackIDs = [NSNumber(value: trackID)]
+        var uniqueIDs: [CMPersistentTrackID] = [trackID]
+        for seg in clipSegments where !uniqueIDs.contains(seg.trackID) {
+            uniqueIDs.append(seg.trackID)
+        }
+        for tid in trackTransforms.keys where !uniqueIDs.contains(tid) {
+            uniqueIDs.append(tid)
+        }
+        self.requiredSourceTrackIDs = uniqueIDs.map { NSNumber(value: $0) }
         super.init()
     }
 }
@@ -543,6 +585,8 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
         .highQualityDownsample: true
     ])
     private let renderQueue = DispatchQueue(label: "com.nolin.LiteView.video-compositor", qos: .userInitiated)
+    private let requestLock = NSLock()
+    private var pendingRequests: [AVAsynchronousVideoCompositionRequest] = []
     private var renderContext: AVVideoCompositionRenderContext?
 
     private var cachedBgKey: String?
@@ -571,12 +615,55 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
     }
 
     func startRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
+        requestLock.lock()
+        pendingRequests.append(asyncVideoCompositionRequest)
+        requestLock.unlock()
         renderQueue.async { [weak self] in
-            self?.processRequest(asyncVideoCompositionRequest)
+            self?.drainNextRequest()
         }
     }
 
     func cancelAllPendingVideoCompositionRequests() {
+        requestLock.lock()
+        let cancelled = pendingRequests
+        pendingRequests.removeAll()
+        requestLock.unlock()
+        for req in cancelled {
+            req.finishCancelledRequest()
+        }
+    }
+
+    private func drainNextRequest() {
+        requestLock.lock()
+        let next: AVAsynchronousVideoCompositionRequest? = pendingRequests.isEmpty ? nil : pendingRequests.removeFirst()
+        requestLock.unlock()
+        guard let request = next else { return }
+        processRequest(request)
+    }
+
+    private func resolveSourceFrame(
+        for request: AVAsynchronousVideoCompositionRequest,
+        instruction: ZoomVideoCompositionInstruction,
+        atTime currentTime: TimeInterval
+    ) -> (buffer: CVPixelBuffer, transform: CGAffineTransform)? {
+        if !instruction.clipSegments.isEmpty {
+            if let seg = instruction.clipSegments.first(where: { currentTime >= $0.startTime - 0.0005 && currentTime < $0.endTime + 0.0005 })
+                ?? instruction.clipSegments.min(by: { abs(currentTime - ($0.startTime + $0.endTime) * 0.5) < abs(currentTime - ($1.startTime + $1.endTime) * 0.5) }) {
+                if let buf = request.sourceFrame(byTrackID: seg.trackID) {
+                    return (buf, seg.preferredTransform)
+                }
+            }
+        }
+        if let buf = request.sourceFrame(byTrackID: instruction.trackID) {
+            return (buf, instruction.trackTransforms[instruction.trackID] ?? instruction.sourcePreferredTransform)
+        }
+        for tidValue in request.sourceTrackIDs {
+            let tid = tidValue.int32Value
+            if let buf = request.sourceFrame(byTrackID: tid) {
+                return (buf, instruction.trackTransforms[tid] ?? instruction.sourcePreferredTransform)
+            }
+        }
+        return nil
     }
 
     private func processRequest(_ request: AVAsynchronousVideoCompositionRequest) {
@@ -585,15 +672,14 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
             return
         }
 
-        let sourceBuffer = request.sourceFrame(byTrackID: instruction.trackID)
-            ?? request.sourceTrackIDs.first.flatMap { request.sourceFrame(byTrackID: $0.int32Value) }
-
-        guard let buffer = sourceBuffer else {
+        let currentTime = CMTimeGetSeconds(request.compositionTime)
+        guard let resolved = resolveSourceFrame(for: request, instruction: instruction, atTime: currentTime) else {
             request.finish(with: NSError(domain: "LiteViewVideoCompositor", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing source video frame"]))
             return
         }
+        let buffer = resolved.buffer
+        let activeTransform = resolved.transform
 
-        let currentTime = CMTimeGetSeconds(request.compositionTime)
         let cameraState = VideoEditorAutoFocusEngine.resolvedCameraState(
             at: currentTime,
             segments: instruction.zooms,
@@ -602,7 +688,7 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
         )
 
         let rawSize = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
-        let hasOrientation = !instruction.sourcePreferredTransform.isIdentity
+        let hasOrientation = !activeTransform.isIdentity
         let needsResize = abs(rawSize.width - instruction.renderSize.width) > 0.5
             || abs(rawSize.height - instruction.renderSize.height) > 0.5
             || abs(instruction.paddedRenderSize.width - instruction.renderSize.width) > 0.5
@@ -614,13 +700,15 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
            !instruction.hasPictureEdits,
            !hasActiveTransition,
            !hasOrientation,
-           !needsResize {
+           !needsResize,
+           instruction.trackTransforms.count <= 1 {
             request.finish(withComposedVideoFrame: buffer)
             return
         }
 
         guard let outputBuffer = renderOutput(
             from: buffer,
+            preferredTransform: activeTransform,
             atTime: currentTime,
             zoomLevel: cameraState.zoomLevel,
             center: cameraState.center,
@@ -635,6 +723,7 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
 
     private func renderOutput(
         from sourceBuffer: CVPixelBuffer,
+        preferredTransform: CGAffineTransform,
         atTime currentTime: TimeInterval,
         zoomLevel: CGFloat,
         center: CGPoint,
@@ -645,7 +734,7 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
         }
 
         var image = CIImage(cvPixelBuffer: sourceBuffer)
-        image = orientImage(image, preferredTransform: instruction.sourcePreferredTransform)
+        image = orientImage(image, preferredTransform: preferredTransform)
         let orientedExtent = image.extent
 
         // 1. 运镜缩放裁剪
@@ -740,7 +829,7 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
         for tr in transitions where tr.isEnabled {
             let env = tr.envelope(at: t)
             guard env > 0.001 else { continue }
-            let blackBg = CIImage(color: .black).cropped(to: extent)
+            let clearBg = CIImage(color: .clear).cropped(to: extent)
             switch tr.style {
             case .fade:
                 let alpha = CGFloat(max(0.08, 1.0 - env * 0.85))
@@ -748,18 +837,18 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
                     matrix.setValue(img, forKey: kCIInputImageKey)
                     matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: alpha), forKey: "inputAVector")
                     if let faded = matrix.outputImage {
-                        img = faded.composited(over: blackBg).cropped(to: extent)
+                        img = faded.composited(over: clearBg).cropped(to: extent)
                     }
                 }
             case .dissolve:
-                let radius = CGFloat(env * 20.0)
+                let radius = CGFloat(env * 0.012) * max(1, extent.width)
                 let blurred = img.clampedToExtent().applyingGaussianBlur(sigma: radius).cropped(to: extent)
                 let alpha = CGFloat(max(0.25, 1.0 - env * 0.65))
                 if let matrix = CIFilter(name: "CIColorMatrix") {
                     matrix.setValue(blurred, forKey: kCIInputImageKey)
                     matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: alpha), forKey: "inputAVector")
                     if let faded = matrix.outputImage {
-                        img = faded.composited(over: blackBg).cropped(to: extent)
+                        img = faded.composited(over: clearBg).cropped(to: extent)
                     }
                 } else {
                     img = blurred
@@ -768,10 +857,18 @@ final class ZoomVideoCompositorClass: NSObject, AVVideoCompositing, @unchecked S
                 let u = min(max((t - tr.startTime) / max(0.01, tr.duration), 0), 1)
                 let dir: CGFloat = tr.style == .slideLeft ? -1.0 : 1.0
                 let offset = u < 0.5
-                    ? dir * CGFloat(u * 2.0) * extent.width
-                    : -dir * CGFloat((1.0 - u) * 2.0) * extent.width
-                let shifted = img.transformed(by: CGAffineTransform(translationX: offset, y: 0))
-                img = shifted.composited(over: blackBg).cropped(to: extent)
+                    ? dir * CGFloat(u * 2.0) * extent.width * 0.35
+                    : -dir * CGFloat((1.0 - u) * 2.0) * extent.width * 0.35
+                var shifted = img.transformed(by: CGAffineTransform(translationX: offset, y: 0))
+                let alpha = CGFloat(max(0.35, 1.0 - env * 0.5))
+                if let matrix = CIFilter(name: "CIColorMatrix") {
+                    matrix.setValue(shifted, forKey: kCIInputImageKey)
+                    matrix.setValue(CIVector(x: 0, y: 0, z: 0, w: alpha), forKey: "inputAVector")
+                    if let faded = matrix.outputImage {
+                        shifted = faded
+                    }
+                }
+                img = shifted.composited(over: clearBg).cropped(to: extent)
             case .zoomPulse:
                 let scale = 1.0 + CGFloat(env) * 0.16
                 let cx = extent.midX
@@ -1069,7 +1166,9 @@ final class ZoomCompositor {
     func createVideoComposition(
         for asset: AVAsset,
         timeRange: CMTimeRange,
-        sourcePreferredTransform: CGAffineTransform
+        sourcePreferredTransform: CGAffineTransform,
+        clipSegments: [CompositorClipSegment] = [],
+        trackTransforms: [CMPersistentTrackID: CGAffineTransform] = [:]
     ) async throws -> AVMutableVideoComposition {
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw VideoEditorExportError.missingVideoTrack
@@ -1080,6 +1179,53 @@ final class ZoomCompositor {
         composition.frameDuration = frameDuration
         composition.customVideoCompositorClass = ZoomVideoCompositorClass.self
 
+        if !clipSegments.isEmpty {
+            let sorted = clipSegments.sorted { $0.startTime < $1.startTime }
+            var instructions: [AVVideoCompositionInstructionProtocol] = []
+            let totalStart = timeRange.start
+            let totalEnd = CMTimeRangeGetEnd(timeRange)
+            var cursor = totalStart
+            for (idx, seg) in sorted.enumerated() {
+                let isLast = (idx == sorted.count - 1)
+                let segEnd: CMTime
+                if isLast {
+                    segEnd = totalEnd
+                } else {
+                    let rawEnd = CMTime(seconds: seg.endTime, preferredTimescale: totalStart.timescale > 0 ? totalStart.timescale : 600)
+                    segEnd = min(totalEnd, max(cursor, rawEnd))
+                }
+                let segDuration = CMTimeSubtract(segEnd, cursor)
+                guard CMTimeCompare(segDuration, .zero) > 0 else { continue }
+                let segRange = CMTimeRange(start: cursor, duration: segDuration)
+                let inst = ZoomVideoCompositionInstruction(
+                    timeRange: segRange,
+                    zooms: zooms,
+                    transitions: transitions,
+                    autoFocusPaths: autoFocusPaths,
+                    trackID: seg.trackID,
+                    sourcePreferredTransform: seg.preferredTransform,
+                    clipSegments: [seg],
+                    trackTransforms: [seg.trackID: seg.preferredTransform],
+                    renderSize: renderSize,
+                    paddedRenderSize: paddedRenderSize,
+                    transitionDuration: transitionDuration,
+                    backgroundStyle: backgroundStyle,
+                    backgroundPadding: backgroundPadding,
+                    cornerRadius: cornerRadius,
+                    shadowIntensity: shadowIntensity,
+                    alignment: alignment,
+                    colorAdjustments: colorAdjustments,
+                    filterSettings: filterSettings
+                )
+                instructions.append(inst)
+                cursor = segEnd
+            }
+            if !instructions.isEmpty {
+                composition.instructions = instructions
+                return composition
+            }
+        }
+
         let instruction = ZoomVideoCompositionInstruction(
             timeRange: timeRange,
             zooms: zooms,
@@ -1087,6 +1233,8 @@ final class ZoomCompositor {
             autoFocusPaths: autoFocusPaths,
             trackID: videoTrack.trackID,
             sourcePreferredTransform: sourcePreferredTransform,
+            clipSegments: clipSegments,
+            trackTransforms: trackTransforms,
             renderSize: renderSize,
             paddedRenderSize: paddedRenderSize,
             transitionDuration: transitionDuration,
@@ -1144,9 +1292,51 @@ enum VideoEditorExporter {
         }
 
         let sourceTransform = try await primaryVideoTrack.load(.preferredTransform)
+        let primaryNaturalSize = try await primaryVideoTrack.load(.naturalSize)
         let nominalFPS = try await primaryVideoTrack.load(.nominalFrameRate)
-        let fps = max(24, min(60, Int(nominalFPS > 0 ? nominalFPS.rounded() : 30)))
+        let fps = max(10, min(120, Int(nominalFPS > 0 ? nominalFPS.rounded() : 30)))
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+
+        // 预加载每个不重复素材源的视频轨信息（同时强持有 AVURLAsset 避免 ARC 提前释放导致 insertTimeRange 报 -12780）
+        struct SourceVideoInfo {
+            let asset: AVURLAsset
+            let track: AVAssetTrack
+            let transform: CGAffineTransform
+            let naturalSize: CGSize
+        }
+        var sourceVideoMap: [TimelineClip.Source: SourceVideoInfo] = [
+            .primary: SourceVideoInfo(
+                asset: sourceAsset,
+                track: primaryVideoTrack,
+                transform: sourceTransform,
+                naturalSize: primaryNaturalSize
+            )
+        ]
+        var orderedSources: [TimelineClip.Source] = []
+        for clip in snapshot.clips {
+            if !orderedSources.contains(clip.source) {
+                orderedSources.append(clip.source)
+            }
+            if sourceVideoMap[clip.source] == nil, let url = clip.url {
+                let extAsset = AVURLAsset(url: url)
+                if let extTrack = try await extAsset.loadTracks(withMediaType: .video).first {
+                    let extTransform = try await extTrack.load(.preferredTransform)
+                    let extSize = try await extTrack.load(.naturalSize)
+                    sourceVideoMap[clip.source] = SourceVideoInfo(
+                        asset: extAsset,
+                        track: extTrack,
+                        transform: extTransform,
+                        naturalSize: extSize
+                    )
+                }
+            }
+        }
+
+        let hasHeterogeneousClips = orderedSources.count > 1 || sourceVideoMap.values.contains { info in
+            !transformsApproximatelyEqual(info.transform, sourceTransform)
+                || abs(info.naturalSize.width - primaryNaturalSize.width) > 1.0
+                || abs(info.naturalSize.height - primaryNaturalSize.height) > 1.0
+        }
 
         let hasActiveZoom = snapshot.zoomSegments.contains { $0.isEnabled }
         let hasActiveTransitions = snapshot.transitions.contains { $0.isEnabled }
@@ -1163,7 +1353,7 @@ enum VideoEditorExporter {
             || CMTimeGetSeconds(snapshot.trimEnd) < CMTimeGetSeconds(snapshot.duration) - 0.02
         )
 
-        let needsVideoComposition = hasActiveZoom || hasActiveTransitions || hasPictureEdits || hasBackgroundStyling || hasCustomResize
+        let needsVideoComposition = hasActiveZoom || hasActiveTransitions || hasPictureEdits || hasBackgroundStyling || hasCustomResize || hasHeterogeneousClips
         let needsComposition = needsVideoComposition || hasSequenceEdits || hasAudioEdits || snapshot.exportSettings.audioMode != .keep || isSingleTrimmed
 
         if !needsComposition {
@@ -1193,50 +1383,90 @@ enum VideoEditorExporter {
             }
         }
 
-        // 1. 构建合成轨道
-        let composition = AVMutableComposition()
-        guard let compVideoTrack = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else {
-            throw VideoEditorExportError.exportSessionCreationFailed
-        }
+        try Task.checkCancellation()
 
-        var cursor = CMTime.zero
-        for clip in snapshot.clips {
-            let clipDuration = CMTime(seconds: clip.duration, preferredTimescale: 600)
-            let range = CMTimeRange(
-                start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600),
-                duration: clipDuration
-            )
-            let track: AVAssetTrack?
-            if clip.isPrimary {
-                track = primaryVideoTrack
-            } else if let url = clip.url {
-                track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first
-            } else {
-                track = nil
+        // 1. 构建合成轨道（多源/混向片段分轨插入，彻底规避单轨格式/方向冲突 -11800 / -12780）
+        let composition = AVMutableComposition()
+        var compVideoTracks: [AVMutableCompositionTrack] = []
+        var compositorTrackTransforms: [CMPersistentTrackID: CGAffineTransform] = [:]
+        var rawClipTrackEntries: [(seqStart: Double, seqEnd: Double, trackID: CMPersistentTrackID, preferredTransform: CGAffineTransform)] = []
+
+        if hasHeterogeneousClips {
+            var trackBySource: [TimelineClip.Source: AVMutableCompositionTrack] = [:]
+            for src in orderedSources {
+                guard let vTrack = composition.addMutableTrack(
+                    withMediaType: .video,
+                    preferredTrackID: kCMPersistentTrackID_Invalid
+                ) else {
+                    throw VideoEditorExportError.exportSessionCreationFailed
+                }
+                vTrack.preferredTransform = .identity
+                trackBySource[src] = vTrack
+                compVideoTracks.append(vTrack)
+                compositorTrackTransforms[vTrack.trackID] = sourceVideoMap[src]?.transform ?? sourceTransform
             }
-            if let track {
-                try compVideoTrack.insertTimeRange(range, of: track, at: cursor)
-            } else {
-                compVideoTrack.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: clipDuration))
+
+            var cursor = CMTime.zero
+            for clip in snapshot.clips {
+                try Task.checkCancellation()
+                let clipDuration = CMTime(seconds: clip.duration, preferredTimescale: 600)
+                let range = CMTimeRange(
+                    start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600),
+                    duration: clipDuration
+                )
+                let seqStart = CMTimeGetSeconds(cursor)
+                let seqEnd = seqStart + clip.duration
+                for src in orderedSources {
+                    guard let dstTrack = trackBySource[src] else { continue }
+                    if src == clip.source, let info = sourceVideoMap[src] {
+                        try dstTrack.insertTimeRange(range, of: info.track, at: cursor)
+                        rawClipTrackEntries.append((seqStart, seqEnd, dstTrack.trackID, info.transform))
+                    } else if CMTimeCompare(clipDuration, .zero) > 0 {
+                        dstTrack.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: clipDuration))
+                    }
+                }
+                cursor = CMTimeAdd(cursor, clipDuration)
             }
-            cursor = CMTimeAdd(cursor, clipDuration)
+        } else {
+            guard let compVideoTrack = composition.addMutableTrack(
+                withMediaType: .video,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else {
+                throw VideoEditorExportError.exportSessionCreationFailed
+            }
+            var cursor = CMTime.zero
+            for clip in snapshot.clips {
+                try Task.checkCancellation()
+                let clipDuration = CMTime(seconds: clip.duration, preferredTimescale: 600)
+                let range = CMTimeRange(
+                    start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600),
+                    duration: clipDuration
+                )
+                if let info = sourceVideoMap[clip.source] {
+                    try compVideoTrack.insertTimeRange(range, of: info.track, at: cursor)
+                } else if CMTimeCompare(clipDuration, .zero) > 0 {
+                    compVideoTrack.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: clipDuration))
+                }
+                cursor = CMTimeAdd(cursor, clipDuration)
+            }
+            compVideoTrack.preferredTransform = sourceTransform
+            compVideoTracks.append(compVideoTrack)
+            compositorTrackTransforms[compVideoTrack.trackID] = sourceTransform
         }
-        compVideoTrack.preferredTransform = sourceTransform
 
         let sequenceMap = snapshot.sequenceMap
         let speedMap: TimelineSequenceMap? = snapshot.hasSpeedSegments ? sequenceMap : nil
         if let speedMap {
-            for span in speedMap.spans.reversed() where abs(span.rate - 1.0) > 0.001 {
-                compVideoTrack.scaleTimeRange(
-                    CMTimeRange(
-                        start: CMTime(seconds: span.seqStart, preferredTimescale: 600),
-                        duration: CMTime(seconds: span.seqDuration, preferredTimescale: 600)
-                    ),
-                    toDuration: CMTime(seconds: span.scaledDuration, preferredTimescale: 600)
-                )
+            for vTrack in compVideoTracks {
+                for span in speedMap.spans.reversed() where abs(span.rate - 1.0) > 0.001 {
+                    vTrack.scaleTimeRange(
+                        CMTimeRange(
+                            start: CMTime(seconds: span.seqStart, preferredTimescale: 600),
+                            duration: CMTime(seconds: span.seqDuration, preferredTimescale: 600)
+                        ),
+                        toDuration: CMTime(seconds: span.scaledDuration, preferredTimescale: 600)
+                    )
+                }
             }
         }
 
@@ -1256,6 +1486,7 @@ enum VideoEditorExporter {
             var compAudioTracks: [AVMutableCompositionTrack] = []
 
             for lane in 0 ..< laneCount {
+                try Task.checkCancellation()
                 guard let compAudio = composition.addMutableTrack(
                     withMediaType: .audio,
                     preferredTrackID: kCMPersistentTrackID_Invalid
@@ -1273,7 +1504,8 @@ enum VideoEditorExporter {
                         try compAudio.insertTimeRange(range, of: sourceAudioTracks[lane], at: audioCursor)
                         insertedAny = true
                     } else if lane == 0, let url = clip.url,
-                              let extAudio = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first {
+                              let extAsset = sourceVideoMap[clip.source]?.asset ?? Optional(AVURLAsset(url: url)),
+                              let extAudio = try await extAsset.loadTracks(withMediaType: .audio).first {
                         try compAudio.insertTimeRange(range, of: extAudio, at: audioCursor)
                         insertedAny = true
                     } else {
@@ -1300,39 +1532,82 @@ enum VideoEditorExporter {
                 }
             }
 
+            var appliedCustomMixInFX = false
             if !compAudioTracks.isEmpty && snapshot.originalAudioSettings.hasPitchOrEffect {
-                // 先导出剪切拼接后的原始音频，再做离线变调/变声并回插，确保口型/画面严格对齐
+                // 先在独立合成中导出原音并做离线变调/变声；仅在成功获取有效音轨后才替换原音轨，绝不静默丢弃原声
                 let audioOnlyComp = AVMutableComposition()
+                var audioOnlyTracks: [AVMutableCompositionTrack] = []
                 for tr in compAudioTracks {
-                    if let copyTr = audioOnlyComp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                        try? copyTr.insertTimeRange(CMTimeRange(start: .zero, duration: composition.duration), of: tr, at: .zero)
+                    let dur = min(composition.duration, tr.timeRange.duration)
+                    guard CMTimeCompare(dur, .zero) > 0,
+                          let copyTr = audioOnlyComp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                        continue
                     }
-                    composition.removeTrack(tr)
+                    try? copyTr.insertTimeRange(CMTimeRange(start: .zero, duration: dur), of: tr, at: .zero)
+                    audioOnlyTracks.append(copyTr)
                 }
-                compAudioTracks.removeAll()
+
                 let rawJoinedURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent("liteview-joined-orig-\(UUID().uuidString).m4a")
-                if let audioExp = AVAssetExportSession(asset: audioOnlyComp, presetName: AVAssetExportPresetAppleM4A) {
+                tempAudioFilesToCleanup.append(rawJoinedURL)
+
+                var fxFailureReason: String? = nil
+                do {
+                    guard !audioOnlyTracks.isEmpty,
+                          let audioExp = AVAssetExportSession(asset: audioOnlyComp, presetName: AVAssetExportPresetAppleM4A) else {
+                        throw VideoEditorExportError.exportSessionCreationFailed
+                    }
                     audioExp.outputURL = rawJoinedURL
                     audioExp.outputFileType = .m4a
-                    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                        audioExp.exportAsynchronously { cont.resume() }
-                    }
-                    if audioExp.status == .completed {
-                        tempAudioFilesToCleanup.append(rawJoinedURL)
-                        if let fxURL = try? await VideoAudioEffectProcessor.renderProcessedAudio(
-                            from: rawJoinedURL,
-                            settings: snapshot.originalAudioSettings
+                    if snapshot.exportSettings.audioMode == .custom {
+                        let preRoles = snapshot.audioTrackRoles.count == audioOnlyTracks.count
+                            ? snapshot.audioTrackRoles
+                            : VideoEditorAudioTrackRole.roles(forAudioTrackCount: audioOnlyTracks.count)
+                        if let preMix = VideoEditorAudioMixFactory.makeAudioMix(
+                            for: audioOnlyTracks,
+                            settings: snapshot.exportSettings,
+                            roles: preRoles
                         ) {
-                            tempAudioFilesToCleanup.append(fxURL)
-                            let fxAsset = AVURLAsset(url: fxURL)
-                            if let fxTrack = try await fxAsset.loadTracks(withMediaType: .audio).first,
-                               let compFX = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                                let fxDur = min(composition.duration, try await fxAsset.load(.duration))
-                                try compFX.insertTimeRange(CMTimeRange(start: .zero, duration: fxDur), of: fxTrack, at: .zero)
-                                compAudioTracks.append(compFX)
-                            }
+                            audioExp.audioMix = preMix
                         }
+                    }
+                    try await runExportSession(audioExp)
+                    guard audioExp.status == .completed else {
+                        throw VideoEditorExportError.exportFailed(audioExp.error?.localizedDescription ?? "原声合并导出失败")
+                    }
+
+                    let fxURL = try await VideoAudioEffectProcessor.renderProcessedAudio(
+                        from: rawJoinedURL,
+                        settings: snapshot.originalAudioSettings
+                    )
+                    tempAudioFilesToCleanup.append(fxURL)
+
+                    let fxAsset = AVURLAsset(url: fxURL)
+                    let fxDuration = try await fxAsset.load(.duration)
+                    guard let fxTrack = try await fxAsset.loadTracks(withMediaType: .audio).first,
+                          CMTimeGetSeconds(fxDuration) > 0.01,
+                          let compFX = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                        throw VideoEditorExportError.exportFailed("变声渲染结果缺少有效音轨")
+                    }
+                    let insertDur = min(composition.duration, fxDuration)
+                    try compFX.insertTimeRange(CMTimeRange(start: .zero, duration: insertDur), of: fxTrack, at: .zero)
+
+                    // 确认新音轨插入成功后再移除原始音轨
+                    for oldTrack in compAudioTracks {
+                        composition.removeTrack(oldTrack)
+                    }
+                    compAudioTracks = [compFX]
+                    appliedCustomMixInFX = (snapshot.exportSettings.audioMode == .custom)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    fxFailureReason = error.localizedDescription
+                }
+
+                if let reason = fxFailureReason {
+                    // 仅当音调为 0 时保留原声作为回退；若用户明确调整了变调/变声，抛出清晰错误提示
+                    if abs(snapshot.originalAudioSettings.pitchSemitones) > 0.05 {
+                        throw VideoEditorExportError.exportFailed("原声变调/音效处理失败：\(reason)")
                     }
                 }
             }
@@ -1343,7 +1618,7 @@ enum VideoEditorExporter {
                     : VideoEditorAudioTrackRole.roles(forAudioTrackCount: compAudioTracks.count)
                 for (track, role) in zip(compAudioTracks, resolvedRoles) {
                     let param = AVMutableAudioMixInputParameters(track: track)
-                    let baseVol: Float = snapshot.exportSettings.audioMode == .custom
+                    let baseVol: Float = (!appliedCustomMixInFX && snapshot.exportSettings.audioMode == .custom)
                         ? snapshot.exportSettings.effectiveVolume(for: role)
                         : 1.0
                     let combinedVol = min(2.0, baseVol * Float(snapshot.originalAudioSettings.volume))
@@ -1356,14 +1631,24 @@ enum VideoEditorExporter {
             }
         }
 
-        if let bgm = snapshot.backgroundMusic,
+        if snapshot.exportSettings.shouldIncludeAudio,
+           let bgm = snapshot.backgroundMusic,
            !bgm.settings.isMuted,
            bgm.settings.volume > 0.005 {
+            try Task.checkCancellation()
             var bgmSourceURL = bgm.url
-            if bgm.settings.hasPitchOrEffect,
-               let fxBGM = try? await VideoAudioEffectProcessor.renderProcessedAudio(from: bgm.url, settings: bgm.settings) {
-                bgmSourceURL = fxBGM
-                tempAudioFilesToCleanup.append(fxBGM)
+            if bgm.settings.hasPitchOrEffect {
+                do {
+                    let fxBGM = try await VideoAudioEffectProcessor.renderProcessedAudio(from: bgm.url, settings: bgm.settings)
+                    bgmSourceURL = fxBGM
+                    tempAudioFilesToCleanup.append(fxBGM)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if abs(bgm.settings.pitchSemitones) > 0.05 {
+                        throw VideoEditorExportError.exportFailed("背景音乐变调/音效处理失败：\(error.localizedDescription)")
+                    }
+                }
             }
             let bgmAsset = AVURLAsset(url: bgmSourceURL)
             if let bgmTrack = try await bgmAsset.loadTracks(withMediaType: .audio).first,
@@ -1395,7 +1680,7 @@ enum VideoEditorExporter {
             audioMix = mix
         }
 
-        // 3. 若需要自定义像素合成，构建 ZoomCompositor（映射运镜/转场/调色/滤镜至输出轴）
+        // 3. 若需要自定义像素合成，构建 ZoomCompositor（映射运镜/转场/调色/滤镜/分轨方向至输出轴）
         var videoComposition: AVMutableVideoComposition? = nil
         if needsVideoComposition {
             let outputSeconds = max(0.05, CMTimeGetSeconds(composition.duration))
@@ -1428,6 +1713,15 @@ enum VideoEditorExporter {
                 }
             )
 
+            let compositorClipSegments: [CompositorClipSegment] = rawClipTrackEntries.map { entry in
+                CompositorClipSegment(
+                    startTime: sequenceMap.toOutput(entry.seqStart),
+                    endTime: sequenceMap.toOutput(entry.seqEnd),
+                    trackID: entry.trackID,
+                    preferredTransform: entry.preferredTransform
+                )
+            }
+
             let baseRenderSize = snapshot.exportSettings.exportSize(from: snapshot.naturalSize)
             let compositor = ZoomCompositor(
                 zooms: adjustedZooms,
@@ -1447,18 +1741,21 @@ enum VideoEditorExporter {
             videoComposition = try await compositor.createVideoComposition(
                 for: composition,
                 timeRange: CMTimeRange(start: .zero, duration: composition.duration),
-                sourcePreferredTransform: sourceTransform
+                sourcePreferredTransform: sourceTransform,
+                clipSegments: compositorClipSegments,
+                trackTransforms: compositorTrackTransforms
             )
         }
 
-        // 4. 启动 AVAssetExportSession（先写入同目录临时文件，完成后再原子替换目标文件，防止同名覆盖丢失源文件）
-        let chosenPreset = needsVideoComposition ? AVAssetExportPresetHighestQuality : snapshot.exportSettings.quality.exportPreset
-        guard let session = AVAssetExportSession(asset: composition, presetName: chosenPreset)
-            ?? AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
-            throw VideoEditorExportError.exportSessionCreationFailed
-        }
-
+        // 4. 启动 AVAssetExportSession（尊重画质预设，并支持真实任务取消与原子落盘）
         let desiredType = snapshot.exportSettings.format.avFileType
+        let session = try makeCompatibleExportSession(
+            for: composition,
+            quality: snapshot.exportSettings.quality,
+            needsVideoComposition: needsVideoComposition,
+            desiredFileType: desiredType
+        )
+
         let resolvedType: AVFileType? = session.supportedFileTypes.contains(desiredType) ? desiredType : session.supportedFileTypes.first
         let outDir = outputURL.deletingLastPathComponent()
         let stageExt = outputURL.pathExtension.isEmpty ? snapshot.exportSettings.format.fileExtension : outputURL.pathExtension
@@ -1480,11 +1777,7 @@ enum VideoEditorExporter {
         }
 
         do {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                session.exportAsynchronously {
-                    continuation.resume()
-                }
-            }
+            try await runExportSession(session)
             monitorTask.cancel()
 
             guard session.status == .completed else {
@@ -1502,6 +1795,70 @@ enum VideoEditorExporter {
             try? FileManager.default.removeItem(at: stageURL)
             throw error
         }
+    }
+
+    private static func transformsApproximatelyEqual(_ lhs: CGAffineTransform, _ rhs: CGAffineTransform) -> Bool {
+        abs(lhs.a - rhs.a) < 1e-3
+            && abs(lhs.b - rhs.b) < 1e-3
+            && abs(lhs.c - rhs.c) < 1e-3
+            && abs(lhs.d - rhs.d) < 1e-3
+    }
+
+    private static func runExportSession(_ session: AVAssetExportSession) async throws {
+        try Task.checkCancellation()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                session.exportAsynchronously {
+                    continuation.resume()
+                }
+            }
+        } onCancel: {
+            session.cancelExport()
+        }
+        if Task.isCancelled || session.status == .cancelled {
+            throw CancellationError()
+        }
+    }
+
+    private static func makeCompatibleExportSession(
+        for composition: AVAsset,
+        quality: ExportQuality,
+        needsVideoComposition: Bool,
+        desiredFileType: AVFileType
+    ) throws -> AVAssetExportSession {
+        let candidates: [String]
+        if needsVideoComposition {
+            switch quality {
+            case .high:
+                candidates = [AVAssetExportPresetHighestQuality]
+            case .balanced:
+                candidates = [
+                    AVAssetExportPresetHEVCHighestQuality,
+                    AVAssetExportPreset1920x1080,
+                    AVAssetExportPresetHighestQuality
+                ]
+            case .compact:
+                candidates = [
+                    AVAssetExportPresetMediumQuality,
+                    AVAssetExportPreset1280x720,
+                    AVAssetExportPresetHighestQuality
+                ]
+            }
+        } else {
+            candidates = [quality.exportPreset, AVAssetExportPresetHighestQuality]
+        }
+
+        let compatible = Set(AVAssetExportSession.exportPresets(compatibleWith: composition))
+        for preset in candidates where compatible.isEmpty || compatible.contains(preset) {
+            if let s = AVAssetExportSession(asset: composition, presetName: preset),
+               s.supportedFileTypes.contains(desiredFileType) || preset == candidates.last {
+                return s
+            }
+        }
+        if let fallback = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) {
+            return fallback
+        }
+        throw VideoEditorExportError.exportSessionCreationFailed
     }
 
     static func replaceOriginal(
@@ -1526,7 +1883,7 @@ enum VideoEditorExporter {
             } else {
                 let targetURL = uniqueAvailableURL(in: dir, baseName: base, extension: ext)
                 try FileManager.default.moveItem(at: tempURL, to: targetURL)
-                try? FileManager.default.removeItem(at: snapshot.sourceURL)
+                try? FileManager.default.trashItem(at: snapshot.sourceURL, resultingItemURL: nil)
                 return targetURL
             }
         } catch {
@@ -1610,7 +1967,8 @@ enum GIFResizer {
         outputURL: URL,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        try await Task.detached(priority: .userInitiated) {
+        let workTask = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
             guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
                 throw GIFError.cannotReadSource
             }
@@ -1621,11 +1979,19 @@ enum GIFResizer {
             let gifProps = srcProps?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
             let loopCount = gifProps?[kCGImagePropertyGIFLoopCount as String] as? Int ?? 0
 
-            try? FileManager.default.removeItem(at: outputURL)
-            try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let outDir = outputURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            let baseName = outputURL.deletingPathExtension().lastPathComponent
+            let tempURL = outDir.appendingPathComponent(".\(baseName)-gif-tmp-\(UUID().uuidString).gif")
+            var movedToOutput = false
+            defer {
+                if !movedToOutput {
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+            }
 
             guard let destination = CGImageDestinationCreateWithURL(
-                outputURL as CFURL,
+                tempURL as CFURL,
                 UTType.gif.identifier as CFString,
                 frameCount,
                 nil
@@ -1635,15 +2001,18 @@ enum GIFResizer {
 
             CGImageDestinationSetProperties(destination, [
                 kCGImagePropertyGIFDictionary as String: [
-                    kCGImagePropertyGIFLoopCount as String: loopCount,
-                    kCGImagePropertyGIFHasGlobalColorMap as String: true
+                    kCGImagePropertyGIFLoopCount as String: loopCount
                 ]
             ] as CFDictionary)
 
-            let targetW = max(2, Int(targetSize.width))
-            let targetH = max(2, Int(targetSize.height))
+            let targetW = max(2, Int(targetSize.width.rounded()))
+            let targetH = max(2, Int(targetSize.height.rounded()))
+            let fullRect = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+            let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            var addedFrames = 0
 
             for i in 0 ..< frameCount {
+                try Task.checkCancellation()
                 autoreleasepool {
                     guard let srcFrame = CGImageSourceCreateImageAtIndex(source, i, nil) else { return }
                     let fProps = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [String: Any]
@@ -1652,20 +2021,28 @@ enum GIFResizer {
                         ?? fGifProps?[kCGImagePropertyGIFDelayTime as String] as? Double
                         ?? 0.1
 
-                    let space = srcFrame.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
                     guard let ctx = CGContext(
                         data: nil,
                         width: targetW,
                         height: targetH,
                         bitsPerComponent: 8,
                         bytesPerRow: 0,
-                        space: space,
+                        space: srgbSpace,
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                     ) else { return }
 
                     ctx.interpolationQuality = .high
-                    ctx.setFillColor(CGColor(gray: 0, alpha: 1))
-                    ctx.fill(CGRect(x: 0, y: 0, width: targetW, height: targetH))
+                    let alphaInfo = srcFrame.alphaInfo
+                    let hasAlpha = alphaInfo != .none
+                        && alphaInfo != .noneSkipFirst
+                        && alphaInfo != .noneSkipLast
+                    if hasAlpha {
+                        ctx.clear(fullRect)
+                    } else {
+                        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+                        ctx.fill(fullRect)
+                    }
+
                     let fitRect = VideoEditorExportLayout.aspectFitRect(
                         sourceSize: CGSize(width: srcFrame.width, height: srcFrame.height),
                         in: CGSize(width: targetW, height: targetH)
@@ -1678,16 +2055,34 @@ enum GIFResizer {
                                 kCGImagePropertyGIFUnclampedDelayTime as String: delay
                             ]
                         ] as CFDictionary)
+                        addedFrames += 1
                     }
                 }
                 onProgress(Double(i + 1) / Double(frameCount) * 0.95)
             }
 
+            try Task.checkCancellation()
+            guard addedFrames > 0 else {
+                throw GIFError.noFrames
+            }
             guard CGImageDestinationFinalize(destination) else {
                 throw GIFError.finalizationFailed
             }
+            try Task.checkCancellation()
+
+            if FileManager.default.fileExists(atPath: outputURL.path) {
+                _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: tempURL, backupItemName: nil, options: [])
+            } else {
+                try FileManager.default.moveItem(at: tempURL, to: outputURL)
+            }
+            movedToOutput = true
             onProgress(1.0)
-        }.value
+        }
+        try await withTaskCancellationHandler {
+            try await workTask.value
+        } onCancel: {
+            workTask.cancel()
+        }
     }
 }
 

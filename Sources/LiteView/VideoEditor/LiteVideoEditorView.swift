@@ -43,6 +43,23 @@ struct LiteVideoEditorView: View {
                 .padding(.horizontal, 14)
             }
 
+            // 编辑器内联提示浮条（如无效插入、音频提示、变速回退）
+            if let notice = state.editorNotice, !state.isExporting {
+                VStack {
+                    Text(notice)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassEffect(.regular, in: .capsule)
+                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                        .padding(.top, 12)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
             // 导出进度浮层
             if state.isExporting {
                 exportProgressOverlay
@@ -214,7 +231,7 @@ struct LiteVideoEditorView: View {
                 opacity *= max(0.08, 1.0 - env * 0.85)
             case .dissolve:
                 opacity *= max(0.25, 1.0 - env * 0.65)
-                blur += CGFloat(env * 12.0)
+                blur += CGFloat(env * 0.012) * max(1, videoWidth)
             case .slideLeft, .slideRight:
                 let u = min(max((time - tr.startTime) / max(0.01, tr.duration), 0), 1)
                 let dir: CGFloat = tr.style == .slideLeft ? -1.0 : 1.0
@@ -230,25 +247,38 @@ struct LiteVideoEditorView: View {
     }
 
     @State private var cachedGIFImage: NSImage? = nil
-    @State private var cachedGIFURL: URL? = nil
+    @State private var cachedGIFCacheKey: String? = nil
     @State private var hostWindowID: ObjectIdentifier? = nil
+
+    private func currentGIFCacheKey(for url: URL) -> String {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        return "\(url.standardizedFileURL.path)#\(mtime)#\(size)"
+    }
 
     @ViewBuilder
     private func gifPreview(size: CGSize) -> some View {
-        let resolvedImage: NSImage? = (cachedGIFURL == state.sourceURL) ? cachedGIFImage : nil
-        if let nsImage = resolvedImage {
-            GIFAnimatedPreviewRepresentable(image: nsImage)
-                .frame(width: max(40, size.width), height: max(40, size.height))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        } else {
-            Text("GIF 预览加载中...")
-                .foregroundStyle(.secondary)
-                .onAppear {
-                    if cachedGIFURL != state.sourceURL {
-                        cachedGIFURL = state.sourceURL
-                        cachedGIFImage = NSImage(contentsOf: state.sourceURL)
-                    }
-                }
+        let cacheKey = currentGIFCacheKey(for: state.sourceURL)
+        let resolvedImage: NSImage? = (cachedGIFCacheKey == cacheKey) ? cachedGIFImage : nil
+        Group {
+            if let nsImage = resolvedImage {
+                GIFAnimatedPreviewRepresentable(image: nsImage)
+                    .frame(width: max(40, size.width), height: max(40, size.height))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                Text("GIF 预览加载中...")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task(id: cacheKey) {
+            let url = state.sourceURL
+            let loaded: NSImage? = await Task.detached(priority: .userInitiated) {
+                NSImage(contentsOf: url)
+            }.value
+            guard !Task.isCancelled else { return }
+            cachedGIFCacheKey = cacheKey
+            cachedGIFImage = loaded
         }
     }
 
@@ -321,7 +351,7 @@ struct LiteVideoEditorView: View {
                             .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.plain)
-                    .help("上一帧 (←)")
+                    .help("上一帧 (⌥←，← 后退 0.1s)")
 
                     Button {
                         state.togglePlayback()
@@ -341,7 +371,7 @@ struct LiteVideoEditorView: View {
                             .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.plain)
-                    .help("下一帧 (→)")
+                    .help("下一帧 (⌥→，→ 前进 0.1s)")
                 }
 
                 Divider().frame(height: 14).opacity(0.35)
@@ -428,6 +458,24 @@ struct LiteVideoEditorView: View {
                 Text("\(Int((state.exportProgress * 100).rounded()))%")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
+
+                if let onCancel = state.onCancelExport {
+                    Button {
+                        onCancel()
+                    } label: {
+                        Text("取消导出")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule()
+                                    .fill(Color.red.opacity(0.12))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                }
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 22)
@@ -470,6 +518,8 @@ struct LiteVideoEditorView: View {
             }
             guard !flags.contains(.command), !flags.contains(.control) else { return event }
 
+            let hasShiftOrOption = flags.contains(.shift) || flags.contains(.option)
+
             switch event.keyCode {
             case 53: // Esc
                 if isStageExpanded {
@@ -479,12 +529,15 @@ struct LiteVideoEditorView: View {
                     return nil
                 }
             case 49: // Space
+                guard !state.isGIF, !hasShiftOrOption else { return event }
                 state.togglePlayback()
                 return nil
             case 123: // Left arrow
+                guard !state.isGIF, !flags.contains(.shift) else { return event }
                 state.stepTimeline(by: flags.contains(.option) ? -(1.0 / 30.0) : -0.1)
                 return nil
             case 124: // Right arrow
+                guard !state.isGIF, !flags.contains(.shift) else { return event }
                 state.stepTimeline(by: flags.contains(.option) ? (1.0 / 30.0) : 0.1)
                 return nil
             case 51, 117: // Delete / Forward Delete
@@ -502,7 +555,7 @@ struct LiteVideoEditorView: View {
                     return nil
                 }
             default:
-                if let ch = event.charactersIgnoringModifiers?.lowercased() {
+                if !hasShiftOrOption, let ch = event.charactersIgnoringModifiers?.lowercased() {
                     if ch == "s", state.canSplitAtPlayhead {
                         state.splitAtPlayhead()
                         return nil

@@ -1,5 +1,38 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+private func handleDroppedFileURLProviders(
+    _ providers: [NSItemProvider],
+    onOpen: @escaping ([URL]) -> Void
+) -> Bool {
+    let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+    guard !fileProviders.isEmpty else { return false }
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var urls: [URL] = []
+    for provider in fileProviders {
+        group.enter()
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            defer { group.leave() }
+            if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                lock.lock()
+                urls.append(url)
+                lock.unlock()
+            } else if let url = item as? URL {
+                lock.lock()
+                urls.append(url)
+                lock.unlock()
+            }
+        }
+    }
+    group.notify(queue: .main) {
+        if !urls.isEmpty {
+            onOpen(urls)
+        }
+    }
+    return true
+}
 
 // MARK: - 原生 macOS 灰色侧栏背景 (NSVisualEffectView .sidebar)
 
@@ -239,6 +272,11 @@ struct AppSidebarView: View {
                 .frame(width: 0.5)
         }
         .ignoresSafeArea(.container, edges: .vertical)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleDroppedFileURLProviders(providers) { urls in
+                vm.open(urls: urls)
+            }
+        }
         .onAppear {
             vm.refreshCaptureHistorySubfolders()
         }
@@ -757,9 +795,6 @@ struct PhotoGridView: View {
                                             proxy.scrollTo(targetEntry.id, anchor: .top)
                                         }
                                         vm.selectGridEntry(targetEntry)
-                                        if let idx = vm.entries.firstIndex(where: { $0.id == targetEntry.id }) {
-                                            vm.selectImage(at: idx, savePreviousEdit: false)
-                                        }
                                     }
                                 )
                                 .padding(.bottom, 0)
@@ -768,6 +803,11 @@ struct PhotoGridView: View {
                         }
                     }
                 }
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            handleDroppedFileURLProviders(providers) { urls in
+                vm.open(urls: urls)
             }
         }
     }
@@ -1079,36 +1119,40 @@ struct PhotoGridView: View {
         let entries: [PhotoEntry]
     }
 
+    private static let monthKeyFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM"
+        return df
+    }()
+
+    private static let monthTitleFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "yyyy年M月"
+        return df
+    }()
+
     private func buildMonthGroups(from items: [PhotoEntry]) -> [CaptureMonthGroup] {
         var groupsByKey: [String: [PhotoEntry]] = [:]
         var titlesByKey: [String: String] = [:]
         var orderedKeys: [String] = []
 
-        let keyFormatter = DateFormatter()
-        keyFormatter.locale = Locale(identifier: "en_US_POSIX")
-        keyFormatter.dateFormat = "yyyy-MM"
-
-        let titleFormatter = DateFormatter()
-        titleFormatter.locale = Locale(identifier: "zh_CN")
-        titleFormatter.dateFormat = "yyyy年M月"
-
         for entry in items {
-            let effectiveDate: Date
+            let key: String
+            let title: String
             if entry.captureDate > Date.distantPast {
-                effectiveDate = entry.captureDate
-            } else if let u = entry.url,
-                      let vals = try? u.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]),
-                      let d = vals.contentModificationDate ?? vals.creationDate {
-                effectiveDate = d
+                key = Self.monthKeyFormatter.string(from: entry.captureDate)
+                title = Self.monthTitleFormatter.string(from: entry.captureDate)
             } else {
-                effectiveDate = Date()
+                key = "unknown"
+                title = "未知日期"
             }
 
-            let key = keyFormatter.string(from: effectiveDate)
             if groupsByKey[key] == nil {
                 orderedKeys.append(key)
                 groupsByKey[key] = []
-                titlesByKey[key] = titleFormatter.string(from: effectiveDate)
+                titlesByKey[key] = title
             }
             groupsByKey[key]?.append(entry)
         }
@@ -1495,20 +1539,37 @@ private struct GridScrollPersistenceOverlay: NSViewRepresentable {
             vm.gridScrollOffsets[collectionKey] = y
         }
 
-        func restoreIfNeeded(collectionKey: String, itemsCount: Int) {
+        func restoreIfNeeded(collectionKey: String, itemsCount: Int, retryAttempt: Int = 0) {
             guard let scrollView = observedScrollView, itemsCount > 0 else { return }
             guard restoredKey != collectionKey else { return }
-            restoredKey = collectionKey
+
+            guard let savedY = vm?.gridScrollOffsets[collectionKey], savedY > 1 else {
+                restoredKey = collectionKey
+                isRestoring = false
+                return
+            }
 
             let clipView = scrollView.contentView
             let docHeight = scrollView.documentView?.bounds.height ?? 0
             let maxY = max(0, docHeight - clipView.bounds.height)
 
-            guard maxY > 1, let savedY = vm?.gridScrollOffsets[collectionKey] else {
-                isRestoring = false
+            if maxY <= 1 {
+                if retryAttempt < 6 {
+                    let expectedGen = restoreGeneration
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                        guard let self,
+                              self.collectionKey == collectionKey,
+                              self.restoreGeneration == expectedGen else { return }
+                        self.restoreIfNeeded(collectionKey: collectionKey, itemsCount: itemsCount, retryAttempt: retryAttempt + 1)
+                    }
+                } else {
+                    restoredKey = collectionKey
+                    isRestoring = false
+                }
                 return
             }
 
+            restoredKey = collectionKey
             restoreGeneration &+= 1
             let expectedGen = restoreGeneration
             isRestoring = true
@@ -1548,30 +1609,41 @@ struct CaptureHistoryTimelineRuler: View {
         var recordingCount: Int { entries.filter { $0.mediaKind == .video }.count }
     }
 
+    private static let bucketKeyFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
+    private static let bucketFullFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "yyyy年M月d日 EEEE"
+        return df
+    }()
+
+    private static let bucketShortFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "zh_CN")
+        df.dateFormat = "M/d"
+        return df
+    }()
+
     private var buckets: [DateBucket] {
         let cal = Calendar.current
         var dict: [String: [PhotoEntry]] = [:]
         var order: [String] = []
 
-        let dfKey = DateFormatter()
-        dfKey.dateFormat = "yyyy-MM-dd"
-
         for item in items {
-            let key = dfKey.string(from: item.captureDate)
+            guard item.captureDate > Date.distantPast else { continue }
+            let key = Self.bucketKeyFormatter.string(from: item.captureDate)
             if dict[key] == nil {
                 order.append(key)
                 dict[key] = []
             }
             dict[key]?.append(item)
         }
-
-        let dfFull = DateFormatter()
-        dfFull.locale = Locale(identifier: "zh_CN")
-        dfFull.dateFormat = "yyyy年M月d日 EEEE"
-
-        let dfShort = DateFormatter()
-        dfShort.locale = Locale(identifier: "zh_CN")
-        dfShort.dateFormat = "M/d"
 
         return order.compactMap { key -> DateBucket? in
             guard let list = dict[key], !list.isEmpty else { return nil }
@@ -1582,13 +1654,13 @@ struct CaptureHistoryTimelineRuler: View {
             } else if cal.isDateInYesterday(d) {
                 shortStr = "昨天"
             } else {
-                shortStr = dfShort.string(from: d)
+                shortStr = Self.bucketShortFormatter.string(from: d)
             }
             return DateBucket(
                 id: key,
                 date: d,
                 displayLabel: shortStr,
-                fullDateString: dfFull.string(from: d),
+                fullDateString: Self.bucketFullFormatter.string(from: d),
                 entries: list
             )
         }
@@ -1645,6 +1717,7 @@ struct CaptureHistoryTimelineRuler: View {
 
     @ViewBuilder
     private func timelineTicksBar(dateBuckets: [DateBucket], count: Int, rulerWidth: CGFloat) -> some View {
+        let newestDateID = dateBuckets.max(by: { $0.date < $1.date })?.id
         HStack(spacing: 0) {
             ForEach(Array(dateBuckets.enumerated()), id: \.element.id) { index, bucket in
                 let tickCenterX = bucketCenter(index: index, total: count, width: rulerWidth)
@@ -1652,6 +1725,7 @@ struct CaptureHistoryTimelineRuler: View {
                 let factor: CGFloat = dist < 65 ? cos((dist / 65) * (.pi / 2)) : 0
                 let scaleY: CGFloat = 1.0 + 0.85 * factor
                 let isHovered = dist < 22 && isHovering
+                let isNewest = (bucket.id == newestDateID)
 
                 Button {
                     withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
@@ -1668,7 +1742,7 @@ struct CaptureHistoryTimelineRuler: View {
                             }
 
                             RoundedRectangle(cornerRadius: 1.5)
-                                .fill(isHovered ? Color.accentColor : (index == 0 ? Color.primary.opacity(0.85) : Color.secondary.opacity(isHovering ? 0.78 : 0.55)))
+                                .fill(isHovered ? Color.accentColor : (isNewest ? Color.primary.opacity(0.85) : Color.secondary.opacity(isHovering ? 0.78 : 0.55)))
                                 .frame(width: isHovered ? 3 : (isHovering ? 2 : 1.5), height: isHovering ? 15 * scaleY : 7)
                                 .shadow(color: isHovered ? Color.accentColor.opacity(0.45) : Color.clear, radius: 4)
 

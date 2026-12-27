@@ -137,7 +137,7 @@ struct MainView: View {
                 .ignoresSafeArea(.container, edges: .top)
 
                 // 3. 窗口左上角红绿灯按钮（固定于 18pt / topEdgeMargin，绝不随系统标题栏重排跳动）
-                TrafficLightsView()
+                TrafficLightsView(vm: vm)
                     .frame(height: 38)
                     .blocksWindowDrag()
                     .padding(.leading, 18)
@@ -221,8 +221,14 @@ struct MainView: View {
             if let vs = vm.videoEditorState, vs.isComparingOriginal {
                 vs.isComparingOriginal = false
             }
+            if vm.isPlayingLivePhoto || isLivePhotoClickLocked {
+                isLivePhotoClickLocked = false
+                vm.isPlayingLivePhoto = false
+            }
         }
         .onChange(of: vm.isGridMode) { _, grid in
+            isLivePhotoClickLocked = false
+            vm.isPlayingLivePhoto = false
             if grid {
                 isEditingTitle = false
                 vm.isInfoExpanded = false
@@ -235,6 +241,8 @@ struct MainView: View {
             }
         }
         .onChange(of: vm.isAnnotationMode) { _, active in
+            isLivePhotoClickLocked = false
+            vm.isPlayingLivePhoto = false
             if active {
                 isEditingTitle = false
                 vm.isInfoExpanded = false
@@ -244,6 +252,8 @@ struct MainView: View {
             }
         }
         .onChange(of: vm.isAdvancedEditMode) { _, active in
+            isLivePhotoClickLocked = false
+            vm.isPlayingLivePhoto = false
             if active {
                 isEditingTitle = false
                 vm.isInfoExpanded = false
@@ -253,6 +263,8 @@ struct MainView: View {
             }
         }
         .onChange(of: vm.isVideoEditMode) { _, active in
+            isLivePhotoClickLocked = false
+            vm.isPlayingLivePhoto = false
             if active {
                 isEditingTitle = false
                 vm.isInfoExpanded = false
@@ -261,11 +273,22 @@ struct MainView: View {
                 isHoveringPinButton = false
             }
         }
+        .onChange(of: vm.isPDFStudioMode) { _, _ in
+            isLivePhotoClickLocked = false
+            vm.isPlayingLivePhoto = false
+        }
         .onChange(of: vm.currentEntry?.id) { _, _ in
             isLivePhotoClickLocked = false
+            vm.isPlayingLivePhoto = false
+        }
+        .onChange(of: vm.zoomScale) { _, _ in
+            if vm.isPlayingLivePhoto || isLivePhotoClickLocked {
+                isLivePhotoClickLocked = false
+                vm.isPlayingLivePhoto = false
+            }
         }
         .onChange(of: vm.isUserDraggingZoomSlider) { _, dragging in
-            if dragging && vm.isPlayingLivePhoto {
+            if dragging && (vm.isPlayingLivePhoto || isLivePhotoClickLocked) {
                 isLivePhotoClickLocked = false
                 vm.isPlayingLivePhoto = false
             }
@@ -367,10 +390,16 @@ struct MainView: View {
                         onCaptureFrame: { cg in
                             vm.handleCapturedVideoFrame(cg)
                         },
+                        onCaptureFrameFailed: {
+                            vm.showToast("无法截取当前视频画面")
+                        },
                         onEnterVideoEdit: {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                                 vm.enterVideoEditMode()
                             }
+                        },
+                        onDropURLs: { urls in
+                            vm.open(urls: urls)
                         }
                     )
                     .padding(.top, 0)
@@ -461,6 +490,21 @@ struct MainView: View {
                     )
                     .ignoresSafeArea()
 
+                    if vm.currentEntry != nil && !vm.isCurrentVideo && !vm.isCollageMode && vm.renderedBaseCGImage == nil && vm.loadingEntryID == nil {
+                        VStack(spacing: 10) {
+                            Image(systemName: "photo.badge.exclamationmark")
+                                .font(.system(size: 38, weight: .light))
+                                .foregroundStyle(.secondary)
+                            Text("无法解码该图片（文件可能已损坏或为空）")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 18)
+                        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                        .allowsHitTesting(false)
+                    }
+
                     if vm.isCanvasAnnotationInteractive {
                         InlineAnnotationTextEditor(vm: vm, imageDisplayRect: imageDisplayRectInView)
                     }
@@ -480,6 +524,7 @@ struct MainView: View {
                             NativeLivePhotoOverlayView(
                                 livePhoto: livePhoto,
                                 isPlaying: $vm.isPlayingLivePhoto,
+                                isMuted: vm.videoDefaultMuted || vm.videoPlayer.isMuted,
                                 onPlaybackFinished: { isLivePhotoClickLocked = false }
                             )
                             .frame(width: imageDisplayRectInView.width, height: imageDisplayRectInView.height)
@@ -964,7 +1009,7 @@ struct MainView: View {
 
     private func restorePrimaryCanvasOrPlayerResponder() {
         DispatchQueue.main.async {
-            guard let win = NSApp.keyWindow, let root = win.contentView else { return }
+            guard let win = AppWindowRegistry.shared.window(for: vm) ?? NSApp.keyWindow, let root = win.contentView else { return }
             if let frView = win.firstResponder as? NSView,
                frView.window === win,
                (frView is NSTextView || frView is NSTextField) {
@@ -1112,9 +1157,15 @@ struct MainView: View {
                         .opacity(0.3)
 
                     infoRow(icon: "calendar", label: "拍摄日期", value: entry.dateString)
-                    infoRow(icon: "camera", label: "设备型号", value: entry.cameraModelString)
-                    infoRow(icon: "camera.aperture", label: "镜头参数", value: entry.lensAndExposureString)
-                    infoRow(icon: "eyedropper.halffull", label: "色彩空间", value: entry.colorSpaceString)
+                    if entry.mediaKind == .video {
+                        infoRow(icon: "aspectratio", label: "分辨率", value: entry.dimensionsString)
+                        infoRow(icon: "doc", label: "文件大小", value: entry.fileSizeString)
+                        infoRow(icon: "clock", label: "时长", value: entry.durationString.isEmpty ? "—" : entry.durationString)
+                    } else {
+                        infoRow(icon: "camera", label: "设备型号", value: entry.cameraModelString)
+                        infoRow(icon: "camera.aperture", label: "镜头参数", value: entry.lensAndExposureString)
+                        infoRow(icon: "eyedropper.halffull", label: "色彩空间", value: entry.colorSpaceString)
+                    }
                     infoRow(icon: "folder", label: "所在位置", value: entry.locationOrPathString)
 
                     if let fileURL = entry.url {
@@ -1655,12 +1706,13 @@ private final class BadgeHiddenLivePhotoView: PHLivePhotoView {
 private struct NativeLivePhotoOverlayView: NSViewRepresentable {
     let livePhoto: PHLivePhoto
     @Binding var isPlaying: Bool
+    let isMuted: Bool
     var onPlaybackFinished: () -> Void = {}
 
     func makeNSView(context: Context) -> PHLivePhotoView {
         let view = BadgeHiddenLivePhotoView(frame: .zero)
         view.contentMode = .aspectFit
-        view.isMuted = false
+        view.isMuted = isMuted
         view.delegate = context.coordinator
         view.livePhoto = livePhoto
         view.livePhotoBadgeView?.isHidden = true
@@ -1674,6 +1726,9 @@ private struct NativeLivePhotoOverlayView: NSViewRepresentable {
 
     func updateNSView(_ nsView: PHLivePhotoView, context: Context) {
         context.coordinator.parent = self
+        if nsView.isMuted != isMuted {
+            nsView.isMuted = isMuted
+        }
         if nsView.livePhoto !== livePhoto {
             nsView.livePhoto = livePhoto
             context.coordinator.hasStartedPlayback = false
@@ -2079,11 +2134,13 @@ private struct TrafficLightsWindowTracker: NSViewRepresentable {
 }
 
 private struct TrafficLightsView: View {
+    @ObservedObject var vm: AppViewModel
     @State private var isHoveringGroup: Bool = false
     @StateObject private var hostBox = WeakHostWindowBox()
 
     private func resolvedHostWindow() -> NSWindow? {
         if let w = hostBox.window { return w }
+        if let registered = AppWindowRegistry.shared.window(for: vm) { return registered }
         if let key = NSApp.keyWindow, key.identifier?.rawValue == "LiteViewMainWindow" {
             return key
         }
@@ -2095,7 +2152,7 @@ private struct TrafficLightsView: View {
             trafficDot(
                 color: Color(red: 1.0, green: 0.37, blue: 0.34),
                 symbol: "xmark",
-                action: { resolvedHostWindow()?.close() }
+                action: { resolvedHostWindow()?.performClose(nil) }
             )
             trafficDot(
                 color: Color(red: 1.0, green: 0.74, blue: 0.18),
@@ -2399,12 +2456,21 @@ private struct RenameTitleNSField: NSViewRepresentable {
         }
         if !context.coordinator.didFocusInitial {
             context.coordinator.didFocusInitial = true
+            context.coordinator.initialText = text
             DispatchQueue.main.async {
                 guard let win = nsView.window else { return }
                 if win.firstResponder !== nsView && win.firstResponder !== nsView.currentEditor() {
                     win.makeFirstResponder(nsView)
-                    nsView.selectText(nil)
+                    if let editor = nsView.currentEditor() as? NSTextView {
+                        let full = nsView.stringValue as NSString
+                        let ext = full.pathExtension
+                        let stemLen = (!ext.isEmpty && full.length > ext.count + 1) ? (full.length - ext.count - 1) : full.length
+                        editor.selectedRange = NSRange(location: 0, length: max(0, stemLen))
+                    } else {
+                        nsView.selectText(nil)
+                    }
                 }
+                context.coordinator.hasEnteredFocus = true
             }
         }
     }
@@ -2416,6 +2482,8 @@ private struct RenameTitleNSField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: RenameTitleNSField
         var didFocusInitial: Bool = false
+        var hasEnteredFocus: Bool = false
+        var initialText: String = ""
         var didHandleExplicitEnd: Bool = false
 
         init(parent: RenameTitleNSField) {
@@ -2431,9 +2499,16 @@ private struct RenameTitleNSField: NSViewRepresentable {
         }
 
         func controlTextDidEndEditing(_ obj: Notification) {
-            // 仅由明确取消（Esc/取消按钮/点空白）或回车提交结束编辑，避免挂载与点击抖动自动退出
             if didHandleExplicitEnd {
                 didHandleExplicitEnd = false
+                return
+            }
+            guard hasEnteredFocus, let tf = obj.object as? NSTextField else { return }
+            let finalText = tf.stringValue
+            if finalText != initialText {
+                parent.onCommit(finalText)
+            } else {
+                parent.onCancel()
             }
         }
 

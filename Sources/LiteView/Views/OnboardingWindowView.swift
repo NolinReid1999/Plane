@@ -55,8 +55,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         let size = NSSize(width: 680, height: 540)
         hosting.frame = NSRect(origin: .zero, size: size)
 
-        let screen = Self.activeScreen()
-        let vis = screen.visibleFrame
+        let vis = Self.activeVisibleFrame()
         let rect = NSRect(
             x: (vis.midX - size.width * 0.5).rounded(),
             y: (vis.midY - size.height * 0.5).rounded(),
@@ -117,11 +116,14 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private static func activeScreen() -> NSScreen {
+    private static func activeVisibleFrame() -> NSRect {
         let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
             ?? NSScreen.main
-            ?? NSScreen.screens.first!
+            ?? NSScreen.screens.first {
+            return screen.visibleFrame
+        }
+        return CGRect(x: 100, y: 100, width: 1280, height: 800)
     }
 }
 
@@ -143,11 +145,13 @@ private struct PlaneOnboardingRootView: View {
     @State private var hasMicrophone: Bool = false
     @State private var hasCamera: Bool = false
     @State private var hasAccessibility: Bool = false
+    @State private var hasInputMonitoring: Bool = false
 
     // 第 3 步偏好草稿：开机自启默认静默预勾选，在用户点「确认」后正式向系统注册并触发系统弹窗提示
     @State private var draftLaunchAtLogin: Bool = true
     @State private var didConfirmLoginItem: Bool = false
     @State private var defaultAssocBanner: String? = nil
+    @State private var defaultAssocIsError: Bool = false
     @State private var isBindingDefaults: Bool = false
 
     private let stepTitles = ["欢迎", "系统权限", "默认配置", "快捷键"]
@@ -161,6 +165,9 @@ private struct PlaneOnboardingRootView: View {
                 HStack(spacing: 6) {
                     ForEach(0..<totalSteps, id: \.self) { idx in
                         Button {
+                            if step == 2 && idx != 2 && !draftLaunchAtLogin {
+                                prefs.launchAtLogin = false
+                            }
                             withAnimation(.easeInOut(duration: 0.2)) { step = idx }
                         } label: {
                             HStack(spacing: 5) {
@@ -199,17 +206,20 @@ private struct PlaneOnboardingRootView: View {
             Divider().opacity(0.45)
 
             // 主体内容
-            Group {
-                switch step {
-                case 0: welcomePage
-                case 1: permissionsPage
-                case 2: preferencesPage
-                default: shortcutsPage
+            ScrollView(.vertical, showsIndicators: false) {
+                Group {
+                    switch step {
+                    case 0: welcomePage
+                    case 1: permissionsPage
+                    case 2: preferencesPage
+                    default: shortcutsPage
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 30)
+                .padding(.vertical, 20)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 30)
-            .padding(.vertical, 20)
 
             Divider().opacity(0.45)
 
@@ -217,6 +227,9 @@ private struct PlaneOnboardingRootView: View {
             HStack {
                 if step > 0 {
                     Button("上一步") {
+                        if step == 2 && !draftLaunchAtLogin {
+                            prefs.launchAtLogin = false
+                        }
                         withAnimation(.easeInOut(duration: 0.2)) { step -= 1 }
                     }
                     .controlSize(.large)
@@ -249,6 +262,8 @@ private struct PlaneOnboardingRootView: View {
                     Button("开始使用 Plane") {
                         if draftLaunchAtLogin && !didConfirmLoginItem {
                             confirmAndEnableLaunchAtLogin()
+                        } else if !draftLaunchAtLogin {
+                            prefs.launchAtLogin = false
                         }
                         onFinish()
                     }
@@ -371,11 +386,18 @@ private struct PlaneOnboardingRootView: View {
                     desc: "在侧边栏直接浏览、检索与编辑 macOS「照片」图库",
                     granted: hasPhotos
                 ) {
-                    PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
-                        DispatchQueue.main.async { refreshPermissions() }
-                    }
-                    if PHPhotoLibrary.authorizationStatus(for: .readWrite) == .denied {
+                    let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                    if status == .denied || status == .restricted {
                         openPrivacyURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")
+                    } else {
+                        PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+                            DispatchQueue.main.async {
+                                refreshPermissions()
+                                if newStatus == .denied || newStatus == .restricted {
+                                    openPrivacyURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -412,14 +434,25 @@ private struct PlaneOnboardingRootView: View {
                 }
 
                 permissionRow(
-                    icon: "keyboard",
-                    title: "辅助功能 / 输入监控",
+                    icon: "accessibility",
+                    title: "辅助功能",
                     badge: nil,
-                    desc: "用于录屏按键回显 HUD 与滚轮滚动长截图监测",
+                    desc: "用于滚动长截图窗口滚动控制与辅助交互",
                     granted: hasAccessibility
                 ) {
                     let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
                     _ = AXIsProcessTrustedWithOptions(opts)
+                    openPrivacyURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                }
+
+                permissionRow(
+                    icon: "keyboard",
+                    title: "输入监控",
+                    badge: nil,
+                    desc: "用于录屏按键回显 HUD 与全局滚轮监测",
+                    granted: hasInputMonitoring
+                ) {
+                    _ = CGRequestListenEventAccess()
                     openPrivacyURL("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
                 }
             }
@@ -574,7 +607,7 @@ private struct PlaneOnboardingRootView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                         Text(defaultAssocBanner ?? "一键将 JPG / PNG / HEIC / WebP / GIF 双击关联至 Plane")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(defaultAssocBanner != nil ? Color.green : Color.secondary)
+                            .foregroundStyle(defaultAssocBanner != nil ? (defaultAssocIsError ? Color.orange : Color.green) : Color.secondary)
                     }
                     Spacer()
                     Button(isBindingDefaults ? "正在绑定…" : "一键设为默认") {
@@ -594,13 +627,13 @@ private struct PlaneOnboardingRootView: View {
     // MARK: - Step 4: 快捷键速览
 
     private var shortcutsPage: some View {
-        let items: [(String, String, [String])] = [
-            ("区域截图", "camera.viewfinder", ["⌘", "⌥", "1"]),
-            ("截图标注", "pencil.tip.crop.circle", ["⌘", "⌥", "A"]),
-            ("滚动长截图", "arrow.down.doc", ["⌘", "⌥", "4"]),
-            ("区域 / 窗口录屏", "record.circle", ["⌘", "⌥", "5"]),
-            ("OCR 屏幕识字", "text.viewfinder", ["⌘", "⌥", "O"]),
-            ("屏幕取色器", "eyedropper", ["⌘", "⌥", "C"])
+        let items: [(GlobalCaptureHotkeyAction, String, String)] = [
+            (.areaScreenshot, "区域截图", "camera.viewfinder"),
+            (.annotatedScreenshot, "截图标注", "pencil.tip.crop.circle"),
+            (.scrollingCapture, "滚动长截图", "arrow.down.doc"),
+            (.areaRecording, "区域 / 窗口录屏", "record.circle"),
+            (.ocrCapture, "OCR 屏幕识字", "text.viewfinder"),
+            (.colorPicker, "屏幕取色器", "eyedropper")
         ]
 
         return VStack(spacing: 18) {
@@ -613,7 +646,9 @@ private struct PlaneOnboardingRootView: View {
             }
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                ForEach(items, id: \.0) { title, icon, keys in
+                ForEach(items, id: \.0.id) { action, title, icon in
+                    let isEnabled = prefs.globalHotkeysEnabled && prefs.isHotkeyEnabled(action)
+                    let parts = prefs.effectiveShortcut(for: action)?.displayParts ?? []
                     HStack(spacing: 10) {
                         Image(systemName: icon)
                             .font(.system(size: 15, weight: .medium))
@@ -623,14 +658,20 @@ private struct PlaneOnboardingRootView: View {
                         Text(title)
                             .font(.system(size: 13.5, weight: .medium))
                         Spacer()
-                        HStack(spacing: 4) {
-                            ForEach(keys, id: \.self) { k in
-                                Text(k)
-                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                    .frame(minWidth: 22, minHeight: 22)
-                                    .padding(.horizontal, 4)
-                                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(0.08)))
+                        if isEnabled && !parts.isEmpty {
+                            HStack(spacing: 4) {
+                                ForEach(Array(parts.enumerated()), id: \.offset) { _, k in
+                                    Text(k)
+                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                        .frame(minWidth: 22, minHeight: 22)
+                                        .padding(.horizontal, 4)
+                                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(0.08)))
+                                }
                             }
+                        } else {
+                            Text(isEnabled ? "未设置" : "已停用")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(.horizontal, 12)
@@ -674,6 +715,7 @@ private struct PlaneOnboardingRootView: View {
         hasMicrophone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         hasCamera = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
         hasAccessibility = AXIsProcessTrusted()
+        hasInputMonitoring = CGPreflightListenEventAccess()
     }
 
     private func openPrivacyURL(_ urlString: String) {
@@ -718,14 +760,32 @@ private struct PlaneOnboardingRootView: View {
 
     private func bindCommonImageDefaults() {
         isBindingDefaults = true
+        defaultAssocBanner = nil
+        defaultAssocIsError = false
         let types: [UTType] = [.jpeg, .png, .heic, .webP, .gif]
         let appURL = Bundle.main.bundleURL
         Task { @MainActor in
+            var succeeded = 0
+            var failed = 0
             for ut in types {
-                try? await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: ut)
+                do {
+                    try await NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: ut)
+                    succeeded += 1
+                } catch {
+                    failed += 1
+                }
             }
             isBindingDefaults = false
-            defaultAssocBanner = "已将常用图片格式默认打开方式绑定为 Plane"
+            if failed == 0 {
+                defaultAssocIsError = false
+                defaultAssocBanner = "已将全部 \(succeeded) 项常用图片格式绑定为 Plane 默认打开"
+            } else if succeeded > 0 {
+                defaultAssocIsError = true
+                defaultAssocBanner = "已绑定 \(succeeded) 项，\(failed) 项失败"
+            } else {
+                defaultAssocIsError = true
+                defaultAssocBanner = "绑定失败（\(failed) 项未能设置默认应用）"
+            }
         }
     }
 }

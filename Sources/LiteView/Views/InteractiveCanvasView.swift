@@ -820,7 +820,7 @@ final class CanvasNSView: NSView {
         if let edit = activeShapeEdit {
             switch edit.action {
             case .resize(let handle):
-                return resizeCursor(for: handle, degrees: edit.original.rotationDegrees)
+                return resizeCursor(for: handle, degrees: edit.original.effectiveShapeRotationDegrees)
             case .rotate(let centerView, _, _):
                 return Self.rotateCursor(at: local, center: centerView)
             }
@@ -851,18 +851,22 @@ final class CanvasNSView: NSView {
             if let shapeAction = hitTestShapeAction(at: local, for: item, in: drawRect, isSelected: isSelected) {
                 switch shapeAction {
                 case .resize(let handle):
-                    return resizeCursor(for: handle, degrees: item.rotationDegrees)
+                    return resizeCursor(for: handle, degrees: item.effectiveShapeRotationDegrees)
                 case .rotate(let centerView, _, _):
                     return Self.rotateCursor(at: local, center: centerView)
                 }
             }
-            if isPointNearShapeBorder(local, item: item, box: box) ||
+            if case .text = item.kind {
+                if textInnerEditRect(for: box).contains(local) {
+                    return .iBeam
+                }
+                if isPointOnTextDragBorder(local, box: box) {
+                    return .openHand
+                }
+            } else if isPointNearShapeBorder(local, item: item, box: box) ||
                 ((item.isImageOverlay || item.isStepNumber || (isSelected && item.isResizableRotatableShape)) &&
                  isPointInsideUnrotatedBox(local, item: item, box: box)) {
                 return .openHand
-            }
-            if !isSelected, case .text = item.kind, box.contains(local) {
-                return .iBeam
             }
         }
 
@@ -1114,7 +1118,7 @@ final class CanvasNSView: NSView {
     }
 
     func setZoomScale(_ newScale: CGFloat, anchorInView: CGPoint?) {
-        let minAllowed = max(0.04, min(fittedScale * 0.4, 0.2))
+        let minAllowed = max(0.005, min(fittedScale, max(0.04, min(fittedScale * 0.4, 0.2))))
         let maxAllowed: CGFloat = 6.0
         let clamped = min(max(newScale, minAllowed), maxAllowed)
         isFilledByDoubleClick = false
@@ -1246,12 +1250,33 @@ final class CanvasNSView: NSView {
             ctx.restoreGState()
         }
 
+        // 拼图拖拽/缩放时：清空底图区域并实时绘制所有拼图图层（在非裁切区可拖出原画布边界自动扩展，避免旧合成图残影并保持标注在拼图上方）
+        if isCollageMode && isActivelyEditingCollageItem {
+            ctx.saveGState()
+            ctx.addPath(clipPath)
+            ctx.clip()
+            ctx.clear(drawRect)
+            ctx.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.28).cgColor)
+            ctx.fill(drawRect)
+            ctx.restoreGState()
+
+            for item in collageItems {
+                let vr = collageViewRect(for: item.frame, drawRect: drawRect)
+                ctx.saveGState()
+                ctx.translateBy(x: vr.origin.x, y: vr.origin.y + vr.height)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.interpolationQuality = .medium
+                ctx.draw(item.cgImage, in: CGRect(origin: .zero, size: vr.size))
+                ctx.restoreGState()
+            }
+        }
+
         // 绘制图像本体 + 独立透明层标注（保证像素橡皮擦不会挖空底图）
         ctx.saveGState()
         ctx.addPath(clipPath)
         ctx.clip()
 
-        if !isActivelyEditingCollageItem {
+        if !(isCollageMode && isActivelyEditingCollageItem) {
             ctx.saveGState()
             ctx.translateBy(x: drawRect.origin.x, y: drawRect.origin.y + drawRect.height)
             ctx.scaleBy(x: 1, y: -1)
@@ -1262,10 +1287,6 @@ final class CanvasNSView: NSView {
             }
             ctx.draw(cgImage, in: CGRect(origin: .zero, size: drawRect.size))
             ctx.restoreGState()
-        } else {
-            // 拼图拖拽/缩放实时 120fps 直接重绘所有拼图图层（避免旧画布残影）
-            ctx.setFillColor(NSColor.windowBackgroundColor.withAlphaComponent(0.35).cgColor)
-            ctx.fill(drawRect)
         }
 
         // 底层图像遮罩层：先绘制马赛克（使像素橡皮擦不会误擦马赛克，马赛克仅支持撤销）
@@ -1369,20 +1390,8 @@ final class CanvasNSView: NSView {
 
         ctx.restoreGState()
 
-        // 拼图模式：拖拽/缩放时在非裁切区实时绘制所有拼图图层（可拖出原画布边界自动扩展）+ 选中框 + 吸附参考线
+        // 拼图模式：选中框 + 角点手柄 + 吸附参考线（实时图层已在标注层之前清空底图后绘制）
         if isCollageMode {
-            if isActivelyEditingCollageItem {
-                for item in collageItems {
-                    let vr = collageViewRect(for: item.frame, drawRect: drawRect)
-                    ctx.saveGState()
-                    ctx.translateBy(x: vr.origin.x, y: vr.origin.y + vr.height)
-                    ctx.scaleBy(x: 1, y: -1)
-                    ctx.interpolationQuality = .medium
-                    ctx.draw(item.cgImage, in: CGRect(origin: .zero, size: vr.size))
-                    ctx.restoreGState()
-                }
-            }
-
             if isAnnotationMode && activeTool == .select,
                let selID = selectedCollageImageID,
                let selItem = collageItems.first(where: { $0.id == selID }) {
@@ -1449,7 +1458,7 @@ final class CanvasNSView: NSView {
             for item in itemsToRender {
                 let isSelected = item.id == selectedAnnotationID
                 let box = AnnotationRenderer.annotationViewBox(for: item, in: drawRect)
-                let rotDeg = item.isResizableRotatableShape ? item.rotationDegrees : 0.0
+                let rotDeg = item.isResizableRotatableShape ? item.effectiveShapeRotationDegrees : 0.0
                 ctx.saveGState()
                 ctx.setStrokeColor(NSColor.controlAccentColor.withAlphaComponent(isSelected ? 1.0 : 0.85).cgColor)
                 ctx.setLineWidth(isSelected ? 1.8 : 1.4)
@@ -1485,7 +1494,7 @@ final class CanvasNSView: NSView {
                   let edit = activeShapeEdit,
                   edit.action.isRotate,
                   let liveItem = annotations.first(where: { $0.id == edit.itemID }) {
-            drawRotationAnglePill(in: ctx, drawRect: drawRect, degrees: liveItem.rotationDegrees)
+            drawRotationAnglePill(in: ctx, drawRect: drawRect, degrees: liveItem.effectiveShapeRotationDegrees)
         }
 
         ctx.restoreGState()
@@ -1575,23 +1584,33 @@ final class CanvasNSView: NSView {
 
     private func deleteBadgeRect(for item: AnnotationItem, box: CGRect) -> CGRect {
         let base = AnnotationRenderer.deleteBadgeRect(forViewBox: box)
-        guard item.isResizableRotatableShape, abs(item.rotationDegrees) > 0.01 else {
-            return base
+        let effDeg = item.effectiveShapeRotationDegrees
+        let rawRect: CGRect
+        if item.isResizableRotatableShape, abs(effDeg) > 0.01 {
+            let center = CGPoint(x: box.midX, y: box.midY)
+            let corners = [
+                CGPoint(x: box.minX, y: box.minY),
+                CGPoint(x: box.maxX, y: box.minY),
+                CGPoint(x: box.maxX, y: box.maxY),
+                CGPoint(x: box.minX, y: box.maxY)
+            ].map { rotatedPoint($0, around: center, degrees: effDeg) }
+            let upperRightMost = corners.max(by: { ($0.x - $0.y) < ($1.x - $1.y) }) ?? CGPoint(x: box.maxX, y: box.minY)
+            rawRect = CGRect(
+                x: upperRightMost.x + 4,
+                y: upperRightMost.y - base.height - 4,
+                width: base.width,
+                height: base.height
+            )
+        } else {
+            rawRect = base
         }
-        let center = CGPoint(x: box.midX, y: box.midY)
-        let corners = [
-            CGPoint(x: box.minX, y: box.minY),
-            CGPoint(x: box.maxX, y: box.minY),
-            CGPoint(x: box.maxX, y: box.maxY),
-            CGPoint(x: box.minX, y: box.maxY)
-        ].map { rotatedPoint($0, around: center, degrees: item.rotationDegrees) }
-        let upperRightMost = corners.max(by: { ($0.x - $0.y) < ($1.x - $1.y) }) ?? CGPoint(x: box.maxX, y: box.minY)
-        return CGRect(
-            x: upperRightMost.x + 4,
-            y: upperRightMost.y - base.height - 4,
-            width: base.width,
-            height: base.height
-        )
+        let safeArea = bounds.insetBy(dx: 4, dy: 4)
+        guard safeArea.width >= rawRect.width, safeArea.height >= rawRect.height else {
+            return rawRect
+        }
+        let clampedX = min(max(safeArea.minX, rawRect.minX), safeArea.maxX - rawRect.width)
+        let clampedY = min(max(safeArea.minY, rawRect.minY), safeArea.maxY - rawRect.height)
+        return CGRect(x: clampedX, y: clampedY, width: rawRect.width, height: rawRect.height)
     }
 
     private func shapeHandlePoints(for box: CGRect, degrees: Double, handles: [ShapeResizeHandle]) -> [(ShapeResizeHandle, CGPoint)] {
@@ -1627,15 +1646,16 @@ final class CanvasNSView: NSView {
 
     private func hitTestShapeAction(at local: CGPoint, for item: AnnotationItem, in drawRect: CGRect, isSelected: Bool) -> ShapeEditAction? {
         let box = AnnotationRenderer.annotationViewBox(for: item, in: drawRect)
+        let effDeg = item.effectiveShapeRotationDegrees
         if isSelected && item.isResizableRotatableShape {
             let center = CGPoint(x: box.midX, y: box.midY)
             // 1. 优先命中 8 个缩放手柄圆点
-            for (handle, pt) in shapeHandlePoints(for: box, degrees: item.rotationDegrees, handles: ShapeResizeHandle.allCases) {
+            for (handle, pt) in shapeHandlePoints(for: box, degrees: effDeg, handles: ShapeResizeHandle.allCases) {
                 if hypot(local.x - pt.x, local.y - pt.y) <= 9.5 {
                     return .resize(handle)
                 }
             }
-            let uPt = unrotatedPoint(local, around: center, degrees: item.rotationDegrees)
+            let uPt = unrotatedPoint(local, around: center, degrees: effDeg)
             // 2. 四条边线上直接拖拽亦可调整对应边尺寸
             let edgeTol: CGFloat = 5.5
             if abs(uPt.y - box.minY) <= edgeTol, uPt.x >= box.minX + 6, uPt.x <= box.maxX - 6 { return .resize(.top) }
@@ -1652,12 +1672,12 @@ final class CanvasNSView: NSView {
             let rotateInner = box.insetBy(dx: -5.5, dy: -5.5)
             if rotateOuter.contains(uPt) && !rotateInner.contains(uPt) {
                 let startAngle = Double(atan2(local.y - center.y, local.x - center.x))
-                return .rotate(centerView: center, startMouseAngle: startAngle, initialDegrees: item.rotationDegrees)
+                return .rotate(centerView: center, startMouseAngle: startAngle, initialDegrees: effDeg)
             }
             return nil
         } else if item.isImageOverlay {
             let corners: [ShapeResizeHandle] = [.topLeft, .topRight, .bottomRight, .bottomLeft]
-            for (corner, pt) in shapeHandlePoints(for: box, degrees: item.rotationDegrees, handles: corners) {
+            for (corner, pt) in shapeHandlePoints(for: box, degrees: effDeg, handles: corners) {
                 if hypot(local.x - pt.x, local.y - pt.y) <= 10.0 {
                     return .resize(corner)
                 }
@@ -1688,13 +1708,13 @@ final class CanvasNSView: NSView {
     }
 
     private func isPointNearShapeBorder(_ pt: CGPoint, item: AnnotationItem, box: CGRect, thickness: CGFloat = 9) -> Bool {
-        let deg = item.isResizableRotatableShape ? item.rotationDegrees : 0.0
+        let deg = item.isResizableRotatableShape ? item.effectiveShapeRotationDegrees : 0.0
         let testPt = abs(deg) > 0.001 ? unrotatedPoint(pt, around: CGPoint(x: box.midX, y: box.midY), degrees: deg) : pt
         return isPointNearBoxBorder(testPt, box: box, thickness: thickness)
     }
 
     private func isPointInsideUnrotatedBox(_ pt: CGPoint, item: AnnotationItem, box: CGRect) -> Bool {
-        let deg = item.isResizableRotatableShape ? item.rotationDegrees : 0.0
+        let deg = item.isResizableRotatableShape ? item.effectiveShapeRotationDegrees : 0.0
         let testPt = abs(deg) > 0.001 ? unrotatedPoint(pt, around: CGPoint(x: box.midX, y: box.midY), degrees: deg) : pt
         return box.contains(testPt)
     }
@@ -1703,7 +1723,7 @@ final class CanvasNSView: NSView {
         if isPointNearShapeBorder(pt, item: item, box: box) { return true }
         let isSelected = (item.id == selectedAnnotationID)
         if isSelected && item.isResizableRotatableShape {
-            let deg = item.rotationDegrees
+            let deg = item.effectiveShapeRotationDegrees
             let uPt = abs(deg) > 0.001 ? unrotatedPoint(pt, around: CGPoint(x: box.midX, y: box.midY), degrees: deg) : pt
             return box.insetBy(dx: -30, dy: -30).contains(uPt)
         }
@@ -1985,7 +2005,13 @@ final class CanvasNSView: NSView {
                 desiredCursor(at: local).set()
                 return
             }
-            if isPointNearShapeBorder(local, item: item, box: box) ||
+            let isHoveringTextBox: Bool = {
+                if case .text = item.kind {
+                    return textInnerEditRect(for: box).contains(local) || isPointOnTextDragBorder(local, box: box)
+                }
+                return false
+            }()
+            if isHoveringTextBox || isPointNearShapeBorder(local, item: item, box: box) ||
                 ((item.isImageOverlay || item.isStepNumber || (isSelected && item.isResizableRotatableShape)) &&
                  isPointInsideUnrotatedBox(local, item: item, box: box)) {
                 if isHoveringDeleteBadge || hoveredEndpointHandle != nil || hoveredShapeHandle != nil || isHoveringShapeRotateZone {
@@ -2030,6 +2056,18 @@ final class CanvasNSView: NSView {
     private func isPointNearBoxBorder(_ pt: CGPoint, box: CGRect, thickness: CGFloat = 9) -> Bool {
         let outer = box.insetBy(dx: -thickness, dy: -thickness)
         let inner = box.insetBy(dx: min(thickness, box.width * 0.22), dy: min(thickness, box.height * 0.22))
+        return outer.contains(pt) && !inner.contains(pt)
+    }
+
+    private func textInnerEditRect(for box: CGRect) -> CGRect {
+        let insetX = min(7.0, box.width * 0.22)
+        let insetY = min(7.0, box.height * 0.22)
+        return box.insetBy(dx: insetX, dy: insetY)
+    }
+
+    private func isPointOnTextDragBorder(_ pt: CGPoint, box: CGRect) -> Bool {
+        let outer = box.insetBy(dx: -9.0, dy: -9.0)
+        let inner = textInnerEditRect(for: box)
         return outer.contains(pt) && !inner.contains(pt)
     }
 
@@ -2253,13 +2291,22 @@ final class CanvasNSView: NSView {
                     return
                 }
 
-                // 点击已完成文本框的文字内部区域优先进入二次编辑文字内容，仅极窄边缘用于拖动位置
-                if case .text = item.kind, box.contains(local), let norm = normalizedPoint(fromView: local) {
-                    let innerTextHit = box.insetBy(dx: min(4.5, box.width * 0.18), dy: min(4.5, box.height * 0.18))
-                    if innerTextHit.contains(local) {
+                // 文本框：内部区域与 desiredCursor(.iBeam) 完全一致地进入二次编辑，边框区域与 desiredCursor(.openHand) 完全一致地拖动位置
+                if case .text = item.kind, let norm = normalizedPoint(fromView: local) {
+                    if textInnerEditRect(for: box).contains(local) {
                         selectedAnnotationID = nil
                         coordinator?.parent.selectedAnnotationID = nil
                         coordinator?.parent.onBeginTextEdit(norm, item)
+                        return
+                    }
+                    if isPointOnTextDragBorder(local, box: box) {
+                        selectedAnnotationID = item.id
+                        coordinator?.parent.selectedAnnotationID = item.id
+                        movingAnnotationOriginal = item
+                        dragStartNormalized = norm
+                        hasPushedMoveUndo = false
+                        needsDisplay = true
+                        desiredCursor(at: local).set()
                         return
                     }
                 }
@@ -2277,13 +2324,6 @@ final class CanvasNSView: NSView {
                     hasPushedMoveUndo = false
                     needsDisplay = true
                     desiredCursor(at: local).set()
-                    return
-                }
-
-                if case .text = item.kind, box.contains(local), let norm = normalizedPoint(fromView: local) {
-                    selectedAnnotationID = nil
-                    coordinator?.parent.selectedAnnotationID = nil
-                    coordinator?.parent.onBeginTextEdit(norm, item)
                     return
                 }
             }
@@ -2399,7 +2439,7 @@ final class CanvasNSView: NSView {
         if activeTool == .select {
             let imageAspect = drawRect.width / max(1.0, drawRect.height)
             if let hit = annotations.last(where: { item in
-                guard item.supportsHoverBoxAndDelete else { return false }
+                guard item.supportsHoverBoxAndDelete, !isFullCanvasWatermark(item) else { return false }
                 if case .text = item.kind {
                     return AnnotationRenderer.annotationViewBox(for: item, in: drawRect).contains(local)
                 }
@@ -2670,8 +2710,9 @@ final class CanvasNSView: NSView {
             guard drawRect.width > 1, drawRect.height > 1 else { return }
             let ptCanvas = collageCanvasPoint(fromView: local, drawRect: drawRect)
             let orig = resize.originalFrame
-            let aspect = orig.width / max(1, orig.height)
-            let minW: CGFloat = 48.0
+            let aspect = max(1e-4, orig.width / max(1, orig.height))
+            let minSide: CGFloat = 16.0
+            let minW = max(minSide, max(min(48.0, orig.width), minSide * aspect))
 
             var nextFrame = orig
             switch resize.corner {
@@ -2828,6 +2869,18 @@ final class CanvasNSView: NSView {
                 }
                 var updated = edit.original
                 updated.rotationDegrees = deg
+                if case .watermark(let r, let text, .single, let fontName, let sizeRatio, let wmRot, let density) = updated.kind,
+                   abs(wmRot) > 0.0001 {
+                    updated.kind = .watermark(
+                        rect: r,
+                        text: text,
+                        style: .single,
+                        fontName: fontName,
+                        sizeRatio: sizeRatio,
+                        rotationDegrees: 0.0,
+                        density: density
+                    )
+                }
                 desiredCursor(at: local).set()
                 coordinator?.parent.onUpdateAnnotation(updated, recordUndo)
                 needsDisplay = true
@@ -2835,7 +2888,7 @@ final class CanvasNSView: NSView {
 
             case .resize(let handle):
                 guard drawRect.width > 1, drawRect.height > 1 else { return }
-                let deg = edit.original.isResizableRotatableShape ? edit.original.rotationDegrees : 0.0
+                let deg = edit.original.isResizableRotatableShape ? edit.original.effectiveShapeRotationDegrees : 0.0
                 let theta = CGFloat(deg * .pi / 180.0)
                 let cosT = cos(theta)
                 let sinT = sin(theta)
@@ -3084,9 +3137,11 @@ final class CanvasNSView: NSView {
     }
 
     private func eraseStrokeIfHit(at norm: CGPoint) {
+        let drawRect = imageDisplayRect()
+        let imageAspect = drawRect.width / max(1.0, drawRect.height)
         let tol = max(0.015, eraserWidthRatio * 2.2)
         if let hit = annotations.last(where: {
-            $0.isErasableBrushStroke && $0.hitTest(normalizedPoint: norm, tolerance: tol)
+            $0.isErasableBrushStroke && $0.hitTest(normalizedPoint: norm, tolerance: tol, imageAspect: imageAspect)
         }) {
             coordinator?.parent.onDeleteAnnotationByID(hit.id)
         }
@@ -3201,7 +3256,7 @@ final class CanvasNSView: NSView {
         case .freehand(let points), .pencil(let points):
             return points.count >= 2
         case .eraserPixel(let points):
-            return !points.isEmpty
+            return !points.isEmpty && annotations.contains(where: { $0.isErasableBrushStroke })
         case .arrow(let a, let b), .doubleArrow(let a, let b), .line(let a, let b), .curve(let a, _, let b):
             return hypot(b.x - a.x, b.y - a.y) > 0.008
         case .triangle(let r, _), .rectangle(let r, _), .ellipse(let r, _), .star(let r, _), .spotlight(let r, _, _):
@@ -3460,14 +3515,13 @@ final class CanvasNSView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard bounds.contains(convert(point, from: superview)) else { return nil }
-        if let overlay = liveTextOverlayView, !overlay.isHidden, isLiveTextOCREnabled, !isAnnotationMode {
+        if let overlay = liveTextOverlayView, !overlay.isHidden, isLiveTextOCREnabled, !isAnnotationMode, !ocrTextBoxes.isEmpty {
             let local = convert(point, from: superview)
             let ptInOverlay = overlay.convert(local, from: self)
             if overlay.frame.contains(local),
                overlay.hasActiveTextSelection
                 || overlay.hasInteractiveItem(at: ptInOverlay)
-                || isPointNearOCRText(local, drawRect: overlay.frame, padding: 14)
-                || ocrTextBoxes.isEmpty {
+                || isPointNearOCRText(local, drawRect: overlay.frame, padding: 14) {
                 if let sub = super.hitTest(point), sub !== self {
                     return sub
                 }
@@ -3565,6 +3619,14 @@ final class CanvasNSView: NSView {
 
     @objc private func handleContextMenuItem(_ sender: NSMenuItem) {
         guard let act = ImageCanvasContextAction(rawValue: sender.tag) else { return }
+        if isEditingInlineText {
+            switch act {
+            case .rotateLeft90, .rotateRight90, .flipHorizontal, .flipVertical:
+                coordinator?.parent.onCommitInlineText()
+            default:
+                break
+            }
+        }
         coordinator?.parent.onContextAction(act)
     }
 }

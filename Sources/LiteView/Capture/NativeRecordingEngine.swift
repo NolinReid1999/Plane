@@ -130,6 +130,8 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
     private var prefsCancellables = Set<AnyCancellable>()
     private var originSaveWorkItem: DispatchWorkItem?
     private var isShowingDiscardAlert = false
+    private var preRecordCancelLocalEscMonitor: Any?
+    private var preRecordCancelGlobalEscMonitor: Any?
 
     private override init() {
         super.init()
@@ -228,6 +230,7 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
 
         presentRegionOverlays(for: target.appKitRect, interactive: target.captureMode == .area)
         presentOrUpdateToolbarWindow(near: target.appKitRect, isRecordingBar: false)
+        installPreRecordOrCountdownEscMonitors()
 
         if CapturePreferences.shared.recordingCameraOverlay {
             Task { @MainActor [weak self] in
@@ -270,12 +273,59 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
 
     func cancelPreRecord() {
         guard state == .preparing else { return }
+        removePreRecordOrCountdownEscMonitors()
         closeCameraOverlay()
         closePreRecordOverlaysOnly()
         toolbarWindow?.close()
         toolbarWindow = nil
         activeTarget = nil
         state = .idle
+    }
+
+    private func installPreRecordOrCountdownEscMonitors() {
+        removePreRecordOrCountdownEscMonitors()
+        preRecordCancelLocalEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return false }
+                switch self.state {
+                case .preparing:
+                    self.cancelPreRecord()
+                    return true
+                case .countdown:
+                    self.discardRecording()
+                    return true
+                default:
+                    return false
+                }
+            }
+            return handled ? nil : event
+        }
+        preRecordCancelGlobalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch self.state {
+                case .preparing:
+                    self.cancelPreRecord()
+                case .countdown:
+                    self.discardRecording()
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func removePreRecordOrCountdownEscMonitors() {
+        if let m = preRecordCancelLocalEscMonitor {
+            NSEvent.removeMonitor(m)
+            preRecordCancelLocalEscMonitor = nil
+        }
+        if let m = preRecordCancelGlobalEscMonitor {
+            NSEvent.removeMonitor(m)
+            preRecordCancelGlobalEscMonitor = nil
+        }
     }
 
     func performQuickScreenshotFromToolbar() {
@@ -354,6 +404,11 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
 
         let countdown = max(0, prefs.recordingCountdownSeconds)
         state = countdown > 0 ? .countdown(countdown) : .recording
+        if countdown > 0 {
+            installPreRecordOrCountdownEscMonitors()
+        } else {
+            removePreRecordOrCountdownEscMonitors()
+        }
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -375,6 +430,7 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
                 self.toolbarWindow?.orderOut(nil)
                 for sec in stride(from: countdown, through: 1, by: -1) {
                     guard case .countdown = self.state else {
+                        self.removePreRecordOrCountdownEscMonitors()
                         self.closeCountdownWindow()
                         return
                     }
@@ -382,6 +438,7 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
                     self.showCountdownNumber(sec, in: target.appKitRect)
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
+                self.removePreRecordOrCountdownEscMonitors()
                 self.closeCountdownWindow()
                 guard case .countdown = self.state else { return }
             }
@@ -420,15 +477,6 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
             liveAnnotationOverlayWindow?.syncInteractivity()
         } else {
             ensureLiveAnnotationWindows()
-            if let annWin = liveAnnotationOverlayWindow {
-                let wid = CGWindowID(annWin.windowNumber)
-                if !exceptedWindowIDs.contains(wid) {
-                    exceptedWindowIDs.insert(wid)
-                    Task { @MainActor [weak self] in
-                        await self?.refreshActiveStreamFilterForNewOverlay()
-                    }
-                }
-            }
             isAnnotationToolbarVisible = true
             liveAnnotationState.isEnabled = true
             if liveAnnotationState.activeTool == .select {
@@ -440,6 +488,16 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
             liveAnnotationOverlayWindow?.orderFrontRegardless()
             liveAnnotationOverlayWindow?.syncInteractivity()
             liveAnnotationToolbarWindow?.orderFrontRegardless()
+            if let annWin = liveAnnotationOverlayWindow {
+                let wid = CGWindowID(annWin.windowNumber)
+                if !exceptedWindowIDs.contains(wid) {
+                    exceptedWindowIDs.insert(wid)
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 40_000_000)
+                        await self?.refreshActiveStreamFilterForNewOverlay()
+                    }
+                }
+            }
         }
     }
 
@@ -531,6 +589,86 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - App Termination Contract
+
+    func finishRecordingForTermination(completion: @escaping @MainActor () -> Void) {
+        switch state {
+        case .recording, .paused:
+            state = .finalizing
+            let outputMode = activeOutputMode
+            let scale = activeScaleFactor
+            let pixelSize = activeOutputPixelSize
+            let tracker = mouseTracker
+            mouseTracker = nil
+
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    completion()
+                    return
+                }
+                let completedURL = await self.finalizeSession()
+                self.cleanupAllResourcesAndResetState()
+
+                if let videoURL = completedURL {
+                    if outputMode == .gif {
+                        await self.convertAndDeliverGIF(from: videoURL, scale: scale)
+                    } else {
+                        if let tracker {
+                            tracker.stopAndSaveSidecar(for: videoURL, outputPixelSize: pixelSize)
+                        }
+                        self.onRecordingCompleted?(videoURL, scale)
+                    }
+                }
+                completion()
+            }
+
+        case .finalizing:
+            Task { @MainActor [weak self] in
+                let deadline = Date().addingTimeInterval(8.0)
+                while let self, self.state == .finalizing, Date() < deadline {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                completion()
+            }
+
+        case .countdown, .preparing:
+            discardActiveRecording()
+            completion()
+
+        case .idle:
+            completion()
+        }
+    }
+
+    func discardActiveRecording() {
+        switch state {
+        case .preparing:
+            cancelPreRecord()
+        case .countdown, .recording, .paused:
+            removePreRecordOrCountdownEscMonitors()
+            timerTask?.cancel()
+            timerTask = nil
+            recordingSession.isCapturing = false
+            recordingSession.setOnFirstVideoFrame(nil)
+            microphoneCapturer?.stop()
+            microphoneCapturer = nil
+            mouseTracker?.reset()
+            mouseTracker = nil
+            let currentStream = stream
+            stream = nil
+            if let currentStream {
+                Task.detached { try? await currentStream.stopCapture() }
+            }
+            recordingSession.cancelWriting()
+            if let url = activeOutputURL {
+                try? FileManager.default.removeItem(at: url)
+            }
+            cleanupAllResourcesAndResetState()
+        case .finalizing, .idle:
+            break
+        }
+    }
+
     // MARK: - Stream, Writer & Overlays Setup
 
     private func beginCaptureSession() async {
@@ -583,7 +721,7 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
                 }
             }
 
-            ensureLiveAnnotationWindows()
+            // 仅在实时标注已开启时纳入其窗口，避免窗口录屏被提前强制降级为静态 sourceRect
             if let annWin = liveAnnotationOverlayWindow {
                 exceptedWindowIDs.insert(CGWindowID(annWin.windowNumber))
             }
@@ -592,7 +730,9 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
             clickHighlightWindow?.displayIfNeeded()
             keystrokeWindow?.displayIfNeeded()
             liveAnnotationOverlayWindow?.displayIfNeeded()
-            try? await Task.sleep(nanoseconds: 60_000_000)
+            if !exceptedWindowIDs.isEmpty {
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
 
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             cachedShareableContent = content
@@ -788,11 +928,15 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
                 var included = [scWin]
                 included.append(contentsOf: exceptedSCWindows)
                 let displayFrame = screen?.frame ?? CGRect(x: 0, y: 0, width: CGFloat(scDisplay.width), height: CGFloat(scDisplay.height))
+                let clampedWin = winTarget.frameAppKit.intersection(displayFrame)
+                let rectToUse = clampedWin.isEmpty ? displayFrame : clampedWin
+                let localX = max(0, rectToUse.minX - displayFrame.minX)
+                let localY = max(0, displayFrame.maxY - rectToUse.maxY)
                 let sourceRect = CGRect(
-                    x: max(0, winTarget.frameAppKit.minX - displayFrame.minX),
-                    y: max(0, displayFrame.maxY - winTarget.frameAppKit.maxY),
-                    width: max(16, winTarget.frameAppKit.width),
-                    height: max(16, winTarget.frameAppKit.height)
+                    x: localX,
+                    y: localY,
+                    width: max(16, min(displayFrame.width - localX, rectToUse.width)),
+                    height: max(16, min(displayFrame.height - localY, rectToUse.height))
                 )
                 config.sourceRect = sourceRect
                 filter = SCContentFilter(display: scDisplay, including: included)
@@ -910,7 +1054,7 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
         guard let stream, let target = activeTarget else { return }
         let prefs = CapturePreferences.shared
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             cachedShareableContent = content
             let setup = try buildStreamFilterAndConfig(
                 target: target,
@@ -993,9 +1137,11 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
                 try FileManager.default.copyItem(at: stagingURL, to: destURL)
                 try? FileManager.default.removeItem(at: stagingURL)
             }
+            CapturePreferences.shared.recordCaptureHistoryURL(destURL)
             return destURL
         } catch {
             // 若云盘目录临时不可写，回退保留本地临时文件，绝不丢失录屏成果
+            CapturePreferences.shared.recordCaptureHistoryURL(stagingURL)
             onRecordingError?("无法写入目标文件夹（\(error.localizedDescription)），已保存在临时目录")
             return stagingURL
         }
@@ -1024,6 +1170,7 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
     }
 
     private func cleanupAllResourcesAndResetState() {
+        removePreRecordOrCountdownEscMonitors()
         timerTask?.cancel()
         timerTask = nil
         closeCountdownWindow()
@@ -1081,8 +1228,15 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
                 }
             )
             let destURL = prefs.makeOutputURL(kind: .recording, ext: "gif")
+            try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? FileManager.default.removeItem(at: destURL)
-            try FileManager.default.moveItem(at: gifTempURL, to: destURL)
+            do {
+                try FileManager.default.moveItem(at: gifTempURL, to: destURL)
+            } catch {
+                try FileManager.default.copyItem(at: gifTempURL, to: destURL)
+                try? FileManager.default.removeItem(at: gifTempURL)
+            }
+            prefs.recordCaptureHistoryURL(destURL)
             try? FileManager.default.removeItem(at: tempVideoURL)
 
             prefs.playShutterSoundIfEnabled()
@@ -1103,9 +1257,31 @@ final class NativeRecordingCoordinator: NSObject, ObservableObject {
                 QuickAccessManager.shared.dismissCard(id: cardID)
             }
         } catch {
-            try? FileManager.default.removeItem(at: tempVideoURL)
+            // 转换失败绝不删除原视频：优先转存到导出目录，失败则保留原 tempVideoURL 完整可用
+            var preservedURL = tempVideoURL
+            let fallbackExt = tempVideoURL.pathExtension.isEmpty ? "mp4" : tempVideoURL.pathExtension
+            let salvageURL = prefs.makeOutputURL(kind: .recording, ext: fallbackExt)
+            do {
+                try FileManager.default.createDirectory(at: salvageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                do {
+                    try FileManager.default.moveItem(at: tempVideoURL, to: salvageURL)
+                } catch {
+                    try FileManager.default.copyItem(at: tempVideoURL, to: salvageURL)
+                    try? FileManager.default.removeItem(at: tempVideoURL)
+                }
+                preservedURL = salvageURL
+            } catch {
+                preservedURL = tempVideoURL
+            }
+            prefs.recordCaptureHistoryURL(preservedURL)
+            QuickAccessManager.shared.updateItemURL(
+                id: cardID,
+                newURL: preservedURL,
+                newThumbnail: meta.cgImage,
+                newKind: .videoRecording
+            )
             QuickAccessManager.shared.updateProcessingState(id: cardID, state: .failed)
-            onRecordingError?("GIF 转换失败：\(error.localizedDescription)")
+            onRecordingError?("GIF 转换失败，已保留原视频：\(error.localizedDescription)")
         }
     }
 
@@ -1491,8 +1667,35 @@ extension NativeRecordingCoordinator: SCStreamOutput, SCStreamDelegate, Micropho
         let msg = error.localizedDescription
         Task { @MainActor [weak self] in
             guard let self, self.state == .recording || self.state == .paused else { return }
-            await self.abortAndCleanup(deleteOutput: false)
-            self.onRecordingError?("录屏意外中断：\(msg)")
+            self.stream = nil
+            if self.recordingSession.hasAppendedFrames && self.elapsedSeconds >= 0.3 {
+                self.state = .finalizing
+                let outputMode = self.activeOutputMode
+                let scale = self.activeScaleFactor
+                let pixelSize = self.activeOutputPixelSize
+                let tracker = self.mouseTracker
+                self.mouseTracker = nil
+
+                let completedURL = await self.finalizeSession()
+                self.cleanupAllResourcesAndResetState()
+
+                if let videoURL = completedURL {
+                    if outputMode == .gif {
+                        await self.convertAndDeliverGIF(from: videoURL, scale: scale)
+                    } else {
+                        if let tracker {
+                            tracker.stopAndSaveSidecar(for: videoURL, outputPixelSize: pixelSize)
+                        }
+                        self.onRecordingCompleted?(videoURL, scale)
+                    }
+                    self.onRecordingError?("录屏意外中断（\(msg)），已自动保存已录制内容")
+                } else {
+                    self.onRecordingError?("录屏意外中断：\(msg)")
+                }
+            } else {
+                await self.abortAndCleanup(deleteOutput: true)
+                self.onRecordingError?("录屏意外中断：\(msg)")
+            }
         }
     }
 }

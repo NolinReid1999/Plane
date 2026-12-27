@@ -665,7 +665,8 @@ final class SelectionOverlayView: NSView {
         let topDownY = Int(((bounds.height - pt.y) * backingScale).rounded(.down)).clamped(to: 0...(cg.height - 1))
         guard let pixelCG = cg.cropping(to: CGRect(x: px, y: topDownY, width: 1, height: 1)) else { return nil }
         var rgba: [UInt8] = [0, 0, 0, 0]
-        let cs = cg.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        // 统一转换至 sRGB 色彩空间，确保取色 HEX/RGB 与展示色块一致
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         let ok = rgba.withUnsafeMutableBytes { buf -> Bool in
             guard let ptr = buf.baseAddress,
@@ -1191,25 +1192,38 @@ final class SelectionOverlayView: NSView {
         ctx.addPath(clip)
         ctx.clip()
 
-        // Crop magnified 2x Retina source pixels directly around cursor
-        let pxRadius = max(4, (loupeSize * 0.5) / loupeZoom)
-        let imgCenterX = pt.x * backingScale
-        let imgCenterY = (bounds.height - pt.y) * backingScale
-        let cropRect = CGRect(
-            x: imgCenterX - pxRadius,
-            y: imgCenterY - pxRadius,
-            width: pxRadius * 2,
-            height: pxRadius * 2
+        // Crop magnified 2x Retina source pixels around cursor with edge padding so reticle never drifts near screen edges
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fill(loupeRect)
+
+        let radiusInt = max(4, Int(((loupeSize * 0.5) / loupeZoom).rounded()))
+        let gridSpan = CGFloat(radiusInt * 2 + 1)
+        let px = Int((pt.x * backingScale).rounded(.down)).clamped(to: 0...max(0, snap.image.width - 1))
+        let py = Int(((bounds.height - pt.y) * backingScale).rounded(.down)).clamped(to: 0...max(0, snap.image.height - 1))
+        let wantedCrop = CGRect(
+            x: CGFloat(px - radiusInt),
+            y: CGFloat(py - radiusInt),
+            width: gridSpan,
+            height: gridSpan
         )
-        if let zoomed = snap.image.cropping(to: cropRect.integral) {
+        let imageBounds = CGRect(x: 0, y: 0, width: snap.image.width, height: snap.image.height)
+        let validCrop = wantedCrop.intersection(imageBounds)
+        if !validCrop.isEmpty, let zoomed = snap.image.cropping(to: validCrop) {
+            let scaleX = loupeRect.width / gridSpan
+            let scaleY = loupeRect.height / gridSpan
+            let destX = loupeRect.minX + (validCrop.minX - wantedCrop.minX) * scaleX
+            let destW = validCrop.width * scaleX
+            let offsetFromTop = (validCrop.minY - wantedCrop.minY) * scaleY
+            let destH = validCrop.height * scaleY
+            let destY = loupeRect.maxY - offsetFromTop - destH
             ctx.saveGState()
             ctx.interpolationQuality = .none
-            ctx.draw(zoomed, in: loupeRect)
+            ctx.draw(zoomed, in: CGRect(x: destX, y: destY, width: destW, height: destH))
             ctx.restoreGState()
         }
 
         // Center pixel reticle
-        let cellSize = loupeSize / max(1, pxRadius * 2)
+        let cellSize = loupeSize / gridSpan
         let centerRect = CGRect(
             x: loupeRect.midX - cellSize * 0.5,
             y: loupeRect.midY - cellSize * 0.5,
@@ -1228,7 +1242,7 @@ final class SelectionOverlayView: NSView {
 
             if let sample = samplePixelColor(atLocalPoint: pt) {
                 let swatch = CGRect(x: lx + 8, y: ly + 10, width: 16, height: 16)
-                ctx.setFillColor(NSColor(red: CGFloat(sample.r) / 255.0, green: CGFloat(sample.g) / 255.0, blue: CGFloat(sample.b) / 255.0, alpha: 1).cgColor)
+                ctx.setFillColor(NSColor(srgbRed: CGFloat(sample.r) / 255.0, green: CGFloat(sample.g) / 255.0, blue: CGFloat(sample.b) / 255.0, alpha: 1).cgColor)
                 ctx.addPath(CGPath(roundedRect: swatch, cornerWidth: 4, cornerHeight: 4, transform: nil))
                 ctx.fillPath()
 
@@ -1451,11 +1465,24 @@ final class QuickAnnotationSessionState: ObservableObject {
         syncNextStepNumber()
     }
 
-    func eraseStroke(at normPoint: CGPoint) {
+    private var hasPushedUndoForEraseStroke = false
+
+    func beginEraseStroke() {
+        hasPushedUndoForEraseStroke = false
+    }
+
+    func endEraseStroke() {
+        hasPushedUndoForEraseStroke = false
+    }
+
+    func eraseStroke(at normPoint: CGPoint, imageAspect: CGFloat = 1.0) {
         for idx in stride(from: annotations.count - 1, through: 0, by: -1) {
             let item = annotations[idx]
-            if item.boundingBoxNormalized().insetBy(dx: -0.025, dy: -0.025).contains(normPoint) {
-                pushUndo()
+            if item.hitTest(normalizedPoint: normPoint, tolerance: 0.025, imageAspect: imageAspect) {
+                if !hasPushedUndoForEraseStroke {
+                    pushUndo()
+                    hasPushedUndoForEraseStroke = true
+                }
                 annotations.remove(at: idx)
                 syncNextStepNumber()
                 return
@@ -2272,7 +2299,9 @@ private final class QuickAnnotationCanvasNSView: NSView {
             needsDisplay = true
         case .eraser:
             if session.eraserMode == .stroke {
-                session.eraseStroke(at: norm)
+                let aspect = bounds.width / max(1.0, bounds.height)
+                session.beginEraseStroke()
+                session.eraseStroke(at: norm, imageAspect: aspect)
                 needsDisplay = true
             } else {
                 freehandPoints = [norm]
@@ -2328,7 +2357,8 @@ private final class QuickAnnotationCanvasNSView: NSView {
         switch session.activeTool {
         case .eraser:
             if session.eraserMode == .stroke {
-                session.eraseStroke(at: norm)
+                let aspect = bounds.width / max(1.0, bounds.height)
+                session.eraseStroke(at: norm, imageAspect: aspect)
             } else {
                 freehandPoints.append(norm)
                 draftItem?.kind = .eraserPixel(points: freehandPoints)
@@ -2354,6 +2384,7 @@ private final class QuickAnnotationCanvasNSView: NSView {
             onSelectionMoveFinished(session.selectionAppKitRect)
             return
         }
+        session.endEraseStroke()
         if let finished = draftItem {
             draftItem = nil
             freehandPoints = []

@@ -1017,8 +1017,10 @@ struct ExportSettings: Equatable, Codable, Sendable {
     }
 
     func exportSize(from naturalSize: CGSize) -> CGSize {
+        let safeCustomW = max(16, min(7680, customWidth))
+        let safeCustomH = max(16, min(7680, customHeight))
         guard naturalSize.width > 0, naturalSize.height > 0 else {
-            return CGSize(width: max(2, customWidth), height: max(2, customHeight))
+            return Self.evenDimensions(CGSize(width: CGFloat(safeCustomW), height: CGFloat(safeCustomH)))
         }
 
         let target: CGSize
@@ -1030,12 +1032,17 @@ struct ExportSettings: Equatable, Codable, Sendable {
             target = CGSize(width: naturalSize.width * factor, height: naturalSize.height * factor)
         case .ratio16x9, .ratio4x3, .ratio1x1, .ratio9x16:
             let ratio = dimensionPreset.targetAspectRatio ?? (naturalSize.width / naturalSize.height)
-            let w = naturalSize.width
-            let h = naturalSize.height
-            let fitWidth = max(w, h * ratio)
-            target = CGSize(width: fitWidth, height: fitWidth / ratio)
+            let maxDim = max(naturalSize.width, naturalSize.height)
+            let minDim = min(naturalSize.width, naturalSize.height)
+            if abs(ratio - 1.0) < 0.001 {
+                target = CGSize(width: minDim, height: minDim)
+            } else if ratio > 1.0 {
+                target = CGSize(width: maxDim, height: maxDim / ratio)
+            } else {
+                target = CGSize(width: maxDim * ratio, height: maxDim)
+            }
         case .custom:
-            target = CGSize(width: CGFloat(max(16, customWidth)), height: CGFloat(max(16, customHeight)))
+            target = CGSize(width: CGFloat(safeCustomW), height: CGFloat(safeCustomH))
         }
 
         return Self.evenDimensions(target)

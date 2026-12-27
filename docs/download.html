@@ -104,7 +104,7 @@
       const manualLink = document.getElementById("manualLink");
       const FALLBACK = "https://github.com/NolinReid1999/Plane/releases/latest";
 
-      titleEl.textContent = platform === "win" ? "正在获取 Windows 预览版…" : "正在获取 macOS 安装包…";
+      titleEl.textContent = platform === "win" ? "正在获取 Windows 安装包…" : "正在获取 macOS 安装包…";
 
       function pickBestAsset(assets, extRegex, preferredRegex) {
         const matched = assets.filter((a) => typeof a?.name === "string" && a.browser_download_url && extRegex.test(a.name));

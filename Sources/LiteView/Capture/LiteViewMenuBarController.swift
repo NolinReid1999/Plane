@@ -11,7 +11,9 @@
 import AppKit
 import Combine
 import CoreGraphics
+import CoreImage
 import Foundation
+import ImageIO
 import SwiftUI
 
 // MARK: - Unified Capture Workflow Coordinator
@@ -86,6 +88,8 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                 )
                 if prefs.isAfterCaptureEnabled(.showQuickAccess, for: .recording) {
                     QuickAccessManager.shared.presentCapture(record)
+                } else {
+                    QuickAccessManager.shared.recordHistoryOnly(record)
                 }
                 if prefs.isAfterCaptureEnabled(.openAnnotate, for: .recording) {
                     self?.openRecordInMainWindow(record)
@@ -680,29 +684,43 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                 prefs.playShutterSoundIfEnabled()
                 let fmt = prefs.imageFormat
                 let shouldSave = prefs.isAfterCaptureEnabled(.save, for: .screenshot)
-                var savedURL: URL? = nil
                 if shouldSave {
                     let fileURL = prefs.makeOutputURL(
                         kind: .screenshot,
                         ext: fmt.fileExtension,
                         context: CaptureContext.fromFrontmostApp(pixelWidth: finalCG.width, pixelHeight: finalCG.height)
                     )
-                    savedURL = fileURL
                     let q = prefs.jpegQuality
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        _ = NativeCaptureEngine.writeImageFile(finalCG, to: fileURL, format: fmt, scaleFactor: scale, lossyQuality: q)
+                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                        let ok = NativeCaptureEngine.writeImageFile(finalCG, to: fileURL, format: fmt, scaleFactor: scale, lossyQuality: q)
+                        DispatchQueue.main.async {
+                            guard let self else { return }
+                            if ok {
+                                prefs.recordCaptureHistoryURL(fileURL)
+                            } else {
+                                self.appViewModel?.showToast("保存失败：目标目录无写入权限或磁盘空间不足")
+                            }
+                            QuickAccessManager.shared.pinImageToScreen(
+                                cgImage: finalCG,
+                                fileURL: ok ? fileURL : nil,
+                                scaleFactor: scale,
+                                sourceEntryID: nil,
+                                preferredRect: finalRect
+                            )
+                            QuickAccessManager.shared.ensurePinnedWindowsOnTopAndCursorsReady()
+                        }
                     }
-                    prefs.recordCaptureHistoryURL(fileURL)
-                }
-                QuickAccessManager.shared.pinImageToScreen(
-                    cgImage: finalCG,
-                    fileURL: savedURL,
-                    scaleFactor: scale,
-                    sourceEntryID: nil,
-                    preferredRect: finalRect
-                )
-                DispatchQueue.main.async {
-                    QuickAccessManager.shared.ensurePinnedWindowsOnTopAndCursorsReady()
+                } else {
+                    QuickAccessManager.shared.pinImageToScreen(
+                        cgImage: finalCG,
+                        fileURL: nil,
+                        scaleFactor: scale,
+                        sourceEntryID: nil,
+                        preferredRect: finalRect
+                    )
+                    DispatchQueue.main.async {
+                        QuickAccessManager.shared.ensurePinnedWindowsOnTopAndCursorsReady()
+                    }
                 }
             case .copy(let finalCG, let scale, let finalRect):
                 prefs.saveLastAreaRect(finalRect)
@@ -770,21 +788,21 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                 let showQuickAccess = prefs.screenshotAnnotateShowQuickAccessOnDone
                 let q = prefs.jpegQuality
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    _ = NativeCaptureEngine.writeImageFile(finalCG, to: fileURL, format: fmt, scaleFactor: scale, lossyQuality: q)
+                    let ok = NativeCaptureEngine.writeImageFile(finalCG, to: fileURL, format: fmt, scaleFactor: scale, lossyQuality: q)
                     DispatchQueue.main.async {
                         guard let self else { return }
-                        if shouldCopy {
-                            NativeCaptureEngine.copyScreenshotToPasteboard(
-                                cgImage: finalCG,
-                                fileURL: fileURL,
-                                format: fmt,
-                                scaleFactor: scale,
-                                policy: copyPolicy,
-                                lossyQuality: q
-                            )
-                        }
-                        prefs.recordCaptureHistoryURL(fileURL)
-                        if showQuickAccess {
+                        if ok {
+                            if shouldCopy {
+                                NativeCaptureEngine.copyScreenshotToPasteboard(
+                                    cgImage: finalCG,
+                                    fileURL: fileURL,
+                                    format: fmt,
+                                    scaleFactor: scale,
+                                    policy: copyPolicy,
+                                    lossyQuality: q
+                                )
+                            }
+                            prefs.recordCaptureHistoryURL(fileURL)
                             let colorSpaceLabel = (finalCG.colorSpace?.name as String?) ?? "Display P3"
                             let record = CaptureRecord(
                                 id: UUID(),
@@ -799,13 +817,30 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                                 colorSpaceName: colorSpaceLabel,
                                 capturedAt: Date()
                             )
-                            QuickAccessManager.shared.presentCapture(record)
+                            if showQuickAccess {
+                                QuickAccessManager.shared.presentCapture(record)
+                            } else {
+                                QuickAccessManager.shared.recordHistoryOnly(record)
+                            }
+                            self.appViewModel?.showToast(
+                                shouldCopy
+                                    ? "已保存并复制「\(fileURL.lastPathComponent)」"
+                                    : "已保存「\(fileURL.lastPathComponent)」"
+                            )
+                        } else {
+                            if shouldCopy {
+                                // 落盘失败时退化为仅复制图像，绝不向剪贴板写入损坏的文件 URL
+                                NativeCaptureEngine.copyScreenshotToPasteboard(
+                                    cgImage: finalCG,
+                                    fileURL: fileURL,
+                                    format: fmt,
+                                    scaleFactor: scale,
+                                    policy: .imageOnly,
+                                    lossyQuality: q
+                                )
+                            }
+                            self.appViewModel?.showToast("保存失败：目标目录无写入权限或磁盘空间不足")
                         }
-                        self.appViewModel?.showToast(
-                            shouldCopy
-                                ? "已保存并复制「\(fileURL.lastPathComponent)」"
-                                : "已保存「\(fileURL.lastPathComponent)」"
-                        )
                     }
                 }
             }
@@ -837,7 +872,11 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                     if let snap = snapshots[did] {
                         targetCG = snap.image
                     } else if let screen = CaptureGeometry.screen(for: did) {
-                        targetCG = try await NativeCaptureEngine.shared.captureDisplayImage(screen: screen, showsCursor: false).image
+                        targetCG = try await NativeCaptureEngine.shared.captureDisplayImage(
+                            screen: screen,
+                            showsCursor: false,
+                            includeOwnApp: prefs.includeOwnAppInCapture
+                        ).image
                     } else {
                         return
                     }
@@ -884,8 +923,8 @@ final class CaptureWorkflowCoordinator: ObservableObject {
 
         // 先确保落盘完成再写入 .fileAndImage 剪贴板并弹出快览，彻底避免快览点击打开/钉图/OCR/复制读到空文件
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            autoreleasepool {
-                _ = NativeCaptureEngine.writeImageFile(
+            let ok: Bool = autoreleasepool {
+                NativeCaptureEngine.writeImageFile(
                     image,
                     to: fileURL,
                     format: format,
@@ -895,41 +934,83 @@ final class CaptureWorkflowCoordinator: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                if shouldCopy {
-                    NativeCaptureEngine.copyScreenshotToPasteboard(
-                        cgImage: image,
-                        fileURL: fileURL,
-                        format: format,
+                if ok {
+                    prefs.recordCaptureHistoryURL(fileURL)
+                    if shouldCopy {
+                        NativeCaptureEngine.copyScreenshotToPasteboard(
+                            cgImage: image,
+                            fileURL: fileURL,
+                            format: format,
+                            scaleFactor: scaleFactor,
+                            policy: copyPolicy,
+                            lossyQuality: jpegQual
+                        )
+                    }
+                    let record = CaptureRecord(
+                        id: UUID(),
+                        kind: kind,
+                        url: fileURL,
+                        thumbnailCGImage: compactPreview,
+                        fullCGImage: shouldOpenAnnotate ? image : nil,
+                        pixelWidth: image.width,
+                        pixelHeight: image.height,
                         scaleFactor: scaleFactor,
-                        policy: copyPolicy,
-                        lossyQuality: jpegQual
+                        durationSeconds: nil,
+                        colorSpaceName: colorSpaceLabel,
+                        capturedAt: Date()
                     )
-                }
-                let record = CaptureRecord(
-                    id: UUID(),
-                    kind: kind,
-                    url: fileURL,
-                    thumbnailCGImage: compactPreview,
-                    fullCGImage: shouldOpenAnnotate ? image : nil,
-                    pixelWidth: image.width,
-                    pixelHeight: image.height,
-                    scaleFactor: scaleFactor,
-                    durationSeconds: nil,
-                    colorSpaceName: colorSpaceLabel,
-                    capturedAt: Date()
-                )
-                if shouldShowQuickAccess {
-                    QuickAccessManager.shared.presentCapture(record)
-                }
-                if shouldOpenAnnotate {
-                    self.openRecordInMainWindow(record)
+                    if shouldShowQuickAccess {
+                        QuickAccessManager.shared.presentCapture(record)
+                    } else {
+                        QuickAccessManager.shared.recordHistoryOnly(record)
+                    }
+                    if shouldOpenAnnotate {
+                        self.openRecordInMainWindow(record)
+                    }
+                } else {
+                    if shouldCopy {
+                        NativeCaptureEngine.copyScreenshotToPasteboard(
+                            cgImage: image,
+                            fileURL: fileURL,
+                            format: format,
+                            scaleFactor: scaleFactor,
+                            policy: .imageOnly,
+                            lossyQuality: jpegQual
+                        )
+                    }
+                    self.appViewModel?.showToast("保存失败：目标目录无写入权限或磁盘空间不足")
+                    if shouldOpenAnnotate {
+                        self.appViewModel?.collapseSidebarForFloatingOpen()
+                        self.onOpenMainWindow?()
+                        self.appViewModel?.openCapturedScreenshot(cgImage: image, url: nil)
+                        self.appViewModel?.enterAnnotationMode()
+                        self.appViewModel?.collapseSidebarForFloatingOpen()
+                    }
                 }
                 LiteViewMemoryReclaimer.reclaimNow()
             }
         }
     }
 
+    nonisolated private static func loadOrientedCGImage(from url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let raw = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let orientation = (props?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+        guard orientation != 1 else { return raw }
+        let orientedCI = CIImage(cgImage: raw).oriented(forExifOrientation: orientation)
+        let ctx = CIContext(options: [.cacheIntermediates: false])
+        let cs = raw.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        return ctx.createCGImage(orientedCI, from: orientedCI.extent, format: .RGBA8, colorSpace: cs) ?? raw
+    }
+
     func openRecordInMainWindow(_ record: CaptureRecord, enterAnnotation: Bool = false) {
+        if record.fullCGImage == nil && !FileManager.default.fileExists(atPath: record.url.path) {
+            appViewModel?.showToast("文件不存在或已被移动：\(record.url.lastPathComponent)")
+            return
+        }
         appViewModel?.collapseSidebarForFloatingOpen()
         onOpenMainWindow?()
         if record.isVideo {
@@ -949,20 +1030,17 @@ final class CaptureWorkflowCoordinator: ObservableObject {
                 appViewModel?.collapseSidebarForFloatingOpen()
             }
         } else if enterAnnotation {
-            // 异步解码完整 CGImage 后再精确进入标注模式，彻底取代脆弱的 120ms 硬编码延时
+            // 异步解码并按 EXIF 方向校正完整 CGImage 后再精确进入标注模式，彻底取代脆弱的 120ms 硬编码延时
             let targetURL = record.url
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-                let loadedCG: CGImage? = {
-                    guard let src = CGImageSourceCreateWithURL(targetURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-                    return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
-                }()
+                let loadedCG = Self.loadOrientedCGImage(from: targetURL)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     if let cg = loadedCG {
                         self.appViewModel?.openCapturedScreenshot(cgImage: cg, url: targetURL)
                         self.appViewModel?.enterAnnotationMode()
                     } else {
-                        self.appViewModel?.open(url: targetURL)
+                        self.appViewModel?.showToast("无法打开图片：文件已损坏或不可读")
                     }
                     self.appViewModel?.collapseSidebarForFloatingOpen()
                 }
@@ -996,23 +1074,38 @@ final class CaptureWorkflowCoordinator: ObservableObject {
 
     // MARK: - Delay HUD
 
-    private var delayCancelEscMonitor: Any?
+    private var delayCancelGlobalEscMonitor: Any?
+    private var delayCancelLocalEscMonitor: Any?
 
     private func installDelayCancelEscMonitor() {
         removeDelayCancelEscMonitor()
-        delayCancelEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        delayCancelGlobalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return }
             Task { @MainActor [weak self] in
                 self?.delayTask?.cancel()
                 self?.closeDelayHUD()
             }
         }
+        delayCancelLocalEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            let cancelled = MainActor.assumeIsolated { () -> Bool in
+                guard let self, self.delayTask != nil || self.delayHUDPanel != nil else { return false }
+                self.delayTask?.cancel()
+                self.closeDelayHUD()
+                return true
+            }
+            return cancelled ? nil : event
+        }
     }
 
     private func removeDelayCancelEscMonitor() {
-        if let m = delayCancelEscMonitor {
+        if let m = delayCancelGlobalEscMonitor {
             NSEvent.removeMonitor(m)
-            delayCancelEscMonitor = nil
+            delayCancelGlobalEscMonitor = nil
+        }
+        if let m = delayCancelLocalEscMonitor {
+            NSEvent.removeMonitor(m)
+            delayCancelLocalEscMonitor = nil
         }
     }
 
@@ -1390,18 +1483,37 @@ struct MenuBarControlPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // 正在录屏状态横幅（顶部完成按钮绿色放大，下方四键严格等宽等高：暂停 | 重录 | 标注 | 删除）
+            // 正在录屏状态横幅（区分 countdown / finalizing / recording / paused）
             if recording.isActive {
+                let isCountdown: Bool = {
+                    if case .countdown = recording.state { return true }
+                    return false
+                }()
+                let isFinalizing = (recording.state == .finalizing)
+                let controlsDisabled = isCountdown || isFinalizing
+                let bannerDotColor: Color = {
+                    if isCountdown { return Color.orange }
+                    if isFinalizing { return Color.accentColor }
+                    return recording.state == .paused ? Color.orange : Color(nsColor: .systemGreen)
+                }()
+                let bannerTitle: String = {
+                    if isCountdown { return "准备录屏…" }
+                    if isFinalizing { return "正在保存录屏…" }
+                    return recording.state == .paused ? "已暂停录屏" : "正在录屏"
+                }()
+
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(recording.state == .paused ? Color.orange : Color(nsColor: .systemGreen))
+                            .fill(bannerDotColor)
                             .frame(width: 8, height: 8)
-                        Text(recording.state == .paused ? "已暂停录屏" : "正在录屏")
+                        Text(bannerTitle)
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text(NativeRecordingCoordinator.formatDuration(recording.elapsedSeconds))
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        if !isCountdown && !isFinalizing {
+                            Text(NativeRecordingCoordinator.formatDuration(recording.elapsedSeconds))
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button {
                             closeMenuBarWindow()
@@ -1418,18 +1530,20 @@ struct MenuBarControlPopoverView: View {
                             .frame(height: 28)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(Color(nsColor: .systemGreen))
+                                    .fill(Color(nsColor: .systemGreen).opacity(controlsDisabled ? 0.42 : 1.0))
                             )
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .disabled(controlsDisabled)
                     }
 
                     HStack(spacing: 6) {
                         menuBarRecordingActionButton(
                             title: recording.state == .paused ? "继续" : "暂停",
                             icon: recording.state == .paused ? "play.fill" : "pause.fill",
-                            foreground: recording.state == .paused ? Color.orange : Color.primary
+                            foreground: recording.state == .paused ? Color.orange : Color.primary,
+                            isDisabled: controlsDisabled
                         ) {
                             recording.togglePauseResume()
                         }
@@ -1437,7 +1551,8 @@ struct MenuBarControlPopoverView: View {
                         menuBarRecordingActionButton(
                             title: "重录",
                             icon: "arrow.counterclockwise",
-                            foreground: Color.primary
+                            foreground: Color.primary,
+                            isDisabled: controlsDisabled
                         ) {
                             closeMenuBarWindow()
                             recording.restartRecording()
@@ -1446,16 +1561,18 @@ struct MenuBarControlPopoverView: View {
                         menuBarRecordingActionButton(
                             title: "标注",
                             icon: "pencil.tip.crop.circle",
-                            foreground: recording.isAnnotationToolbarVisible ? Color.accentColor : Color.primary
+                            foreground: recording.isAnnotationToolbarVisible ? Color.accentColor : Color.primary,
+                            isDisabled: controlsDisabled
                         ) {
                             closeMenuBarWindow()
                             recording.toggleLiveAnnotation()
                         }
 
                         menuBarRecordingActionButton(
-                            title: "删除",
-                            icon: "trash",
-                            foreground: Color.red
+                            title: isCountdown ? "取消" : "删除",
+                            icon: isCountdown ? "xmark" : "trash",
+                            foreground: Color.red,
+                            isDisabled: isFinalizing
                         ) {
                             closeMenuBarWindow()
                             recording.discardRecording()
@@ -1700,22 +1817,40 @@ struct MenuBarControlPopoverView: View {
             coordinator.openCaptureHistoryInMainWindow()
         case .openSettings:
             closeMenuBarWindow()
-            onOpenSettings()
-            SettingsNavigationState.shared.selectedTab = .about
-            SettingsNavigationState.shared.aboutSubTab = 0
-            SettingsNavigationState.shared.shouldAutoTriggerUpdateCheck = false
+            openAboutSettingsTabWithoutFlash(subTab: 0, autoCheckUpdates: false)
         case .openCollage:
             runAfterDismiss {
                 coordinator.startCollageFromMenuBar()
             }
         case .checkUpdates:
             closeMenuBarWindow()
-            onOpenSettings()
-            SettingsNavigationState.shared.selectedTab = .about
-            SettingsNavigationState.shared.aboutSubTab = 1
-            SettingsNavigationState.shared.shouldAutoTriggerUpdateCheck = true
+            openAboutSettingsTabWithoutFlash(subTab: 1, autoCheckUpdates: true)
         case .quitApp:
             NSApp.terminate(nil)
+        }
+    }
+
+    private func openAboutSettingsTabWithoutFlash(subTab: Int, autoCheckUpdates: Bool) {
+        let nav = SettingsNavigationState.shared
+        nav.aboutSubTab = subTab
+        nav.shouldAutoTriggerUpdateCheck = autoCheckUpdates
+        nav.selectedTab = .about
+
+        if let existing = NSApp.windows.first(where: { $0.identifier?.rawValue == "LiteViewSettingsWindow" }) {
+            nav.isSettingsWindowVisible = true
+            if NSApp.activationPolicy() != .regular {
+                NSApp.setActivationPolicy(.regular)
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            onOpenSettings()
+            nav.selectedTab = .about
         }
     }
 
@@ -1947,6 +2082,7 @@ struct MenuBarControlPopoverView: View {
         title: String,
         icon: String,
         foreground: Color,
+        isDisabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1969,8 +2105,10 @@ struct MenuBarControlPopoverView: View {
                     .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
             )
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .opacity(isDisabled ? 0.42 : 1.0)
         }
         .buttonStyle(.plain)
+        .disabled(isDisabled)
     }
 
     private func bottomIconButton(
@@ -2198,7 +2336,7 @@ private struct RecentHistoryWheelScrollView: NSViewRepresentable {
     }
 
     private var currentSignature: String {
-        items.map { "\($0.id.uuidString):\($0.thumbnailCGImage != nil ? 1 : 0)" }.joined(separator: "|")
+        items.map { "\($0.id.uuidString):\($0.url.path):\($0.thumbnailCGImage != nil ? 1 : 0)" }.joined(separator: "|")
     }
 
     func makeCoordinator() -> Coordinator {

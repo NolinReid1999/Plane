@@ -775,6 +775,48 @@ struct AnnotationItem: Identifiable, Equatable {
     /// 矩形圆角比例（0.0...0.5，相对于矩形短边）
     var cornerRadiusRatio: CGFloat = 0.0
 
+    init(
+        id: UUID = UUID(),
+        kind: AnnotationKind,
+        color: RGBAColor,
+        lineWidthRatio: CGFloat = 0.0055,
+        lineStyle: AnnotationLineStyle = .solid,
+        opacity: CGFloat = 1.0,
+        rotationDegrees: Double = 0.0,
+        cornerRadiusRatio: CGFloat = 0.0
+    ) {
+        self.id = id
+        if case .watermark(let rect, let text, .single, let fontName, let sizeRatio, let wmRot, let density) = kind,
+           abs(wmRot) > 0.0001 {
+            self.kind = .watermark(
+                rect: rect,
+                text: text,
+                style: .single,
+                fontName: fontName,
+                sizeRatio: sizeRatio,
+                rotationDegrees: 0.0,
+                density: density
+            )
+            self.rotationDegrees = rotationDegrees + wmRot
+        } else {
+            self.kind = kind
+            self.rotationDegrees = rotationDegrees
+        }
+        self.color = color
+        self.lineWidthRatio = lineWidthRatio
+        self.lineStyle = lineStyle
+        self.opacity = opacity
+        self.cornerRadiusRatio = cornerRadiusRatio
+    }
+
+    /// 单个水印统一以 `rotationDegrees` 为主（同时兼容旧项或样式切换后残余在 `kind` 内的角度）
+    var effectiveShapeRotationDegrees: Double {
+        if case .watermark(_, _, .single, _, _, let wmRot, _) = kind {
+            return rotationDegrees + wmRot
+        }
+        return rotationDegrees
+    }
+
     /// 画笔笔迹与马赛克不显示悬停范围框与删除按钮；画笔仅支持擦除/撤销，马赛克仅支持撤销
     var supportsHoverBoxAndDelete: Bool {
         switch kind {
@@ -1002,7 +1044,7 @@ struct AnnotationItem: Identifiable, Equatable {
         case .watermark(let rect, _, let style, _, _, _, _):
             if style == .single {
                 let center = CGPoint(x: rect.midX, y: rect.midY)
-                let localP = Self.unrotateNormalizedPoint(p, around: center, degrees: rotationDegrees, imageAspect: imageAspect)
+                let localP = Self.unrotateNormalizedPoint(p, around: center, degrees: effectiveShapeRotationDegrees, imageAspect: imageAspect)
                 return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(localP)
             }
             return rect.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
@@ -1143,12 +1185,42 @@ struct AnnotationItem: Identifiable, Equatable {
             copy.kind = .star(rect: Self.transformRect(rect, transform), filled: filled)
         case .watermark(let rect, let text, let style, let fontName, let sizeRatio, let rot, let density):
             let nextRect = style == .single ? Self.transformRect(rect, transform) : rect
-            copy.kind = .watermark(rect: nextRect, text: text, style: style, fontName: fontName, sizeRatio: sizeRatio, rotationDegrees: rot, density: density)
+            let nextRot = flipRotation ? -rot : rot
+            let nextSizeRatio = abs(visualScale - 1.0) > 0.001
+                ? min(0.20, max(0.010, sizeRatio * visualScale))
+                : sizeRatio
+            copy.kind = .watermark(
+                rect: nextRect,
+                text: text,
+                style: style,
+                fontName: fontName,
+                sizeRatio: nextSizeRatio,
+                rotationDegrees: nextRot,
+                density: density
+            )
         case .spotlight(let rect, let darkness, let cornerRadiusRatio):
             copy.kind = .spotlight(rect: Self.transformRect(rect, transform), darkness: darkness, cornerRadiusRatio: cornerRadiusRatio)
         case .text(let origin, let text, let fontName, let fontSize, let isBold, let isItalic, let spans):
-            let movedOrigin = transform(origin)
-            let safeOrigin = flipRotation ? CGPoint(x: min(max(0.01, movedOrigin.x), 0.92), y: min(max(0.01, movedOrigin.y), 0.92)) : movedOrigin
+            let box = boundingBoxNormalized()
+            let p0 = transform(.zero)
+            let px = transform(CGPoint(x: 1, y: 0))
+            let isQuarterTurnRotation = abs(px.y - p0.y) > 0.5
+            let safeOrigin: CGPoint
+            if flipRotation {
+                let flipped = Self.transformRect(box, transform)
+                safeOrigin = CGPoint(
+                    x: min(max(0.0, flipped.minX), max(0.0, 1.0 - min(box.width, 0.96))),
+                    y: min(max(0.0, flipped.minY), max(0.0, 1.0 - min(box.height, 0.96)))
+                )
+            } else if isQuarterTurnRotation {
+                let newCenter = transform(CGPoint(x: box.midX, y: box.midY))
+                safeOrigin = CGPoint(
+                    x: min(max(0.0, newCenter.x - box.width * 0.5), max(0.0, 1.0 - min(box.width, 0.96))),
+                    y: min(max(0.0, newCenter.y - box.height * 0.5), max(0.0, 1.0 - min(box.height, 0.96)))
+                )
+            } else {
+                safeOrigin = transform(origin)
+            }
             let scaledFont = min(140, max(9, fontSize * visualScale))
             copy.kind = .text(
                 origin: safeOrigin,

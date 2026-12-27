@@ -226,46 +226,89 @@ enum CollageLayoutEngine {
             var y: CGFloat = 0
             for row in rows {
                 let rowAspect = max(0.01, row.reduce(CGFloat(0)) { $0 + items[$1].aspectRatio })
-                let availW = max(16, W - gap * CGFloat(max(0, row.count - 1)))
+                let availW = max(1, W - gap * CGFloat(max(0, row.count - 1)))
                 let h = availW / rowAspect
                 y += h + gap
             }
-            return max(16, y - gap)
+            return max(1, y - gap)
         }
 
         let rawH = computeTotalHeight(forWidth: contentWidth)
         let maxSide = max(contentWidth, rawH)
         if maxSide > maxCompositeEdge {
             let shrink = maxCompositeEdge / maxSide
-            contentWidth = max(64, (contentWidth * shrink).rounded())
+            contentWidth = max(1, (contentWidth * shrink).rounded())
         }
 
+        let minRowH = max(1, min(16, (maxCompositeEdge / CGFloat(max(1, rows.count))).rounded(.down)))
         var updated = items
         var cursorY: CGFloat = 0
         for row in rows {
             let rowAspect = max(0.01, row.reduce(CGFloat(0)) { $0 + items[$1].aspectRatio })
-            let availW = max(16, contentWidth - gap * CGFloat(max(0, row.count - 1)))
+            let gapCount = CGFloat(max(0, row.count - 1))
+            let effectiveGap: CGFloat = gapCount > 0
+                ? min(gap, max(0, (contentWidth - CGFloat(row.count)) / gapCount))
+                : 0
+            let availW = max(CGFloat(row.count), contentWidth - effectiveGap * gapCount)
             let exactRowHeight = availW / rowAspect
-            let rowHeight = max(16, exactRowHeight.rounded())
-            // 使用精确累计横坐标（而非先对 rowHeight 取整后再逐项累加），彻底避免多图宽行末图被误差挤压
+            let rowHeight = max(minRowH, exactRowHeight.rounded())
+            let minRowItemAspect = row.map { items[$0].aspectRatio }.min() ?? 1.0
+            let proportionalMinW = floor(availW * minRowItemAspect / rowAspect)
+            let budgetMinW = floor(availW / CGFloat(max(1, row.count)))
+            let minItemW = max(1, min(16, min(proportionalMinW, budgetMinW)))
+
+            // 使用精确累计横坐标并保留剩余项最小预算，彻底避免多图宽行（含 >375 图）越界溢出或挤压
             var accumRatio: CGFloat = 0
             var cursorX: CGFloat = 0
+            let targetRowEnd = max(CGFloat(row.count), contentWidth.rounded())
             for (colIdx, idx) in row.enumerated() {
                 accumRatio += items[idx].aspectRatio
-                let nextX: CGFloat
+                let remainingAfter = row.count - 1 - colIdx
+                let maxAllowedEndX = targetRowEnd - CGFloat(remainingAfter) * (minItemW + effectiveGap)
+                let rawEndX: CGFloat
                 if colIdx == row.count - 1 {
-                    nextX = contentWidth.rounded()
+                    rawEndX = targetRowEnd
                 } else {
-                    nextX = (availW * (accumRatio / rowAspect) + gap * CGFloat(colIdx)).rounded()
+                    rawEndX = (availW * (accumRatio / rowAspect) + effectiveGap * CGFloat(colIdx)).rounded()
                 }
-                let width = max(16, nextX - cursorX)
+                let endX = max(cursorX + 1, min(maxAllowedEndX, max(cursorX + minItemW, rawEndX)))
+                let width = max(1, endX - cursorX)
                 updated[idx].frame = CGRect(x: cursorX, y: cursorY, width: width, height: rowHeight)
-                cursorX += width + gap
+                cursorX += width + effectiveGap
             }
             cursorY += rowHeight + gap
         }
 
         return normalizeBounds(items: updated)
+    }
+
+    /// 保持宽高比的尺寸限幅（避免全景超宽/超长图在缩放或归一化时被单边硬钳位拉变形）
+    static func aspectPreservingClampedSize(
+        width: CGFloat,
+        height: CGFloat,
+        aspectRatio: CGFloat,
+        minShortEdge: CGFloat = 16,
+        maxLongEdge: CGFloat = maxCompositeEdge
+    ) -> CGSize {
+        let ar = max(0.01, aspectRatio)
+        var w = max(1, width)
+        var h = max(1, height)
+        if ar >= 1 {
+            h = max(minShortEdge, h)
+            w = h * ar
+            if w > maxLongEdge {
+                w = maxLongEdge
+                h = max(1, w / ar)
+            }
+        } else {
+            w = max(minShortEdge, w)
+            h = w / ar
+            if h > maxLongEdge {
+                h = maxLongEdge
+                w = max(1, h * ar)
+            }
+        }
+        return CGSize(width: max(1, w.rounded()), height: max(1, h.rounded()))
     }
 
     /// 将所有拼图图层整体平移使左上角对齐 (0, 0)，并计算紧贴画布尺寸
@@ -279,11 +322,15 @@ enum CollageLayoutEngine {
         let shiftY = -union.minY
         var result = items
         for i in result.indices {
+            let minX = (result[i].frame.minX + shiftX).rounded()
+            let minY = (result[i].frame.minY + shiftY).rounded()
+            let maxX = (result[i].frame.maxX + shiftX).rounded()
+            let maxY = (result[i].frame.maxY + shiftY).rounded()
             result[i].frame = CGRect(
-                x: (result[i].frame.minX + shiftX).rounded(),
-                y: (result[i].frame.minY + shiftY).rounded(),
-                width: max(16, result[i].frame.width.rounded()),
-                height: max(16, result[i].frame.height.rounded())
+                x: minX,
+                y: minY,
+                width: max(1, maxX - minX),
+                height: max(1, maxY - minY)
             )
         }
         var finalUnion = result[0].frame
@@ -294,11 +341,15 @@ enum CollageLayoutEngine {
         if maxSide > maxCompositeEdge {
             let scale = maxCompositeEdge / maxSide
             for i in result.indices {
+                let minX = (result[i].frame.minX * scale).rounded()
+                let minY = (result[i].frame.minY * scale).rounded()
+                let maxX = (result[i].frame.maxX * scale).rounded()
+                let maxY = (result[i].frame.maxY * scale).rounded()
                 result[i].frame = CGRect(
-                    x: (result[i].frame.minX * scale).rounded(),
-                    y: (result[i].frame.minY * scale).rounded(),
-                    width: max(16, (result[i].frame.width * scale).rounded()),
-                    height: max(16, (result[i].frame.height * scale).rounded())
+                    x: minX,
+                    y: minY,
+                    width: max(1, maxX - minX),
+                    height: max(1, maxY - minY)
                 )
             }
             finalUnion = result[0].frame
@@ -306,8 +357,8 @@ enum CollageLayoutEngine {
                 finalUnion = finalUnion.union(it.frame)
             }
         }
-        let canvasW = max(16, min(maxCompositeEdge, finalUnion.maxX.rounded()))
-        let canvasH = max(16, min(maxCompositeEdge, finalUnion.maxY.rounded()))
+        let canvasW = max(1, min(maxCompositeEdge, finalUnion.maxX.rounded()))
+        let canvasH = max(1, min(maxCompositeEdge, finalUnion.maxY.rounded()))
         return (result, CGSize(width: canvasW, height: canvasH))
     }
 
@@ -329,8 +380,8 @@ enum CollageLayoutEngine {
         var cursorX = union.maxX + max(0, gap)
         var combined = existing
         for var item in newItems {
-            let w = max(32, (targetH * item.aspectRatio).rounded())
-            item.frame = CGRect(x: cursorX, y: union.minY, width: w, height: targetH.rounded())
+            let w = max(1, (targetH * item.aspectRatio).rounded())
+            item.frame = CGRect(x: cursorX, y: union.minY, width: w, height: max(1, targetH.rounded()))
             combined.append(item)
             cursorX += w + max(0, gap)
         }
@@ -338,12 +389,19 @@ enum CollageLayoutEngine {
     }
 
     private static func clampedSingleSize(_ size: CGSize) -> CGSize {
-        let maxSide = max(size.width, size.height)
-        if maxSide <= maxCompositeEdge {
-            return CGSize(width: max(16, size.width.rounded()), height: max(16, size.height.rounded()))
+        let safeW = max(1, size.width)
+        let safeH = max(1, size.height)
+        let maxSide = max(safeW, safeH)
+        if maxSide > maxCompositeEdge {
+            let s = maxCompositeEdge / maxSide
+            return CGSize(width: max(1, (safeW * s).rounded()), height: max(1, (safeH * s).rounded()))
         }
-        let s = maxCompositeEdge / maxSide
-        return CGSize(width: max(16, (size.width * s).rounded()), height: max(16, (size.height * s).rounded()))
+        let minSide = min(safeW, safeH)
+        if minSide < 16 {
+            let upScale = min(16.0 / minSide, maxCompositeEdge / maxSide)
+            return CGSize(width: max(1, (safeW * upScale).rounded()), height: max(1, (safeH * upScale).rounded()))
+        }
+        return CGSize(width: safeW.rounded(), height: safeH.rounded())
     }
 }
 
@@ -438,8 +496,8 @@ enum CollageSnappingEngine {
 enum CollageCompositor {
     /// 将所有拼图图层按当前坐标合成为高清 CGImage（供高级编辑全部调色/滤镜/裁剪/标注/导出管线作为统一画布使用）
     static func composite(items: [CollageImageItem], canvasSize: CGSize) -> CGImage? {
-        let w = max(16, Int(canvasSize.width.rounded()))
-        let h = max(16, Int(canvasSize.height.rounded()))
+        let w = max(1, Int(canvasSize.width.rounded()))
+        let h = max(1, Int(canvasSize.height.rounded()))
         let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,

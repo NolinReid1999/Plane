@@ -1414,16 +1414,7 @@ final class KeystrokeMonitorService {
     func start() {
         guard !isRunning else { return }
         isRunning = true
-
-        let gFlags = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
-            let f = e.modifierFlags
-            Task { @MainActor [weak self] in self?.observedFlags = f.intersection(.deviceIndependentFlagsMask) }
-        }
-        let lFlags = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
-            MainActor.assumeIsolated { self?.observedFlags = e.modifierFlags.intersection(.deviceIndependentFlagsMask) }
-            return e
-        }
-        flagsMonitors = [gFlags, lFlags].compactMap { $0 }
+        observedFlags = []
 
         // 使用 .listenOnly（支持「输入监控」或「辅助功能」任一权限即可全局监听键盘）
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
@@ -1496,7 +1487,8 @@ final class KeystrokeMonitorService {
 
     private func handleKeyDown(_ event: NSEvent) {
         guard !event.isARepeat else { return }
-        let flags = event.modifierFlags.union(observedFlags).intersection(.deviceIndependentFlagsMask)
+        // 直接使用按键事件自带的实时 modifierFlags，避免跨 App 切换或安全输入框丢失 flagsChanged 后修饰键永久粘连
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let special = Self.specialKeyName(for: event.keyCode)
 
         var parts: [String] = []
